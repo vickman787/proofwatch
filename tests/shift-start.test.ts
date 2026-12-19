@@ -1,9 +1,11 @@
-import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
+import { execa } from 'execa';
 import { runCli } from '../src/cli.js';
 import { buildCrewDeps, parseStartArgs, runShiftStart } from '../src/shift/start.js';
+import { diffStats } from '../src/tools/git.js';
 import { newLedger, saveLedger, transition, withOutputs, type IssueLedger } from '../src/ledger/ledger.js';
 import type { BugIssue } from '../src/tools/github.js';
 import type { PipelineResult } from '../src/crew/types.js';
@@ -243,7 +245,7 @@ describe('runShiftStart', () => {
     const config = JSON.parse(await readFile(configPath, 'utf8'));
     const pushWorktreeBranch = vi.fn(async () => ({ branch: 'proofwatch/issue-1', sha: 'sha-1' }));
     const github = { listBugIssues: vi.fn().mockResolvedValue([]), findOrCreateDraftPr: vi.fn(), createReportIssue: vi.fn(), pushWorktreeBranch };
-    const ctx = { rootDir: dir, shiftPath: join(dir, '.proofwatch', 'shift.json'), shiftState: { spentUsd: 0, queue: Promise.resolve() } };
+    const ctx = { rootDir: dir, shiftPath: join(dir, '.proofwatch', 'shift.json'), shiftState: { spentUsd: 0, queue: Promise.resolve() }, shiftId: 'shift-test' };
 
     const withToken = buildCrewDeps({ config, env: { GITHUB_TOKEN: 'x' }, deps: { github } }, ctx);
     await withToken.pushBranch('/work/tree', 'proofwatch/issue-1');
@@ -252,6 +254,51 @@ describe('runShiftStart', () => {
     const withoutToken = buildCrewDeps({ config, env: {}, deps: { github } }, ctx);
     await expect(withoutToken.pushBranch(dir, 'proofwatch/issue-1')).rejects.toThrow(/git push failed/);
     expect(pushWorktreeBranch).toHaveBeenCalledTimes(1);
+  });
+
+  it('measures diff stats from the merge base so a committed fix is never zero', async () => {
+    const { dir, configPath } = await tempRoot();
+    const config = JSON.parse(await readFile(configPath, 'utf8'));
+    const repo = join(dir, 'target');
+    await mkdir(repo, { recursive: true });
+    const git = (args: string[]) => execa('git', args, { cwd: repo, reject: false });
+    await git(['init', '-b', 'main']);
+    await git(['config', 'user.name', 'Proofwatch Test']);
+    await git(['config', 'user.email', 'test@example.com']);
+    await writeFile(join(repo, 'README.md'), 'hello\n', 'utf8');
+    await git(['add', 'README.md']);
+    await git(['commit', '-m', 'initial']);
+    const base = (await git(['rev-parse', 'HEAD'])).stdout.trim();
+    await git(['update-ref', 'refs/remotes/origin/master', base]);
+    await writeFile(join(repo, 'fix.py'), 'fixed\n', 'utf8');
+    await git(['add', 'fix.py']);
+    await git(['commit', '-m', 'proofwatch: fix #1']);
+
+    const ctx = { rootDir: dir, shiftPath: join(dir, '.proofwatch', 'shift.json'), shiftState: { spentUsd: 0, queue: Promise.resolve() }, shiftId: 'shift-diff' };
+    const crewDeps = buildCrewDeps({ config, env: {}, deps: { github: { listBugIssues: vi.fn(), findOrCreateDraftPr: vi.fn(), createReportIssue: vi.fn() } } }, ctx);
+
+    // The rehearsal bug: a committed fix measured against HEAD reports nothing changed.
+    expect(await diffStats(repo, 'HEAD')).toEqual({ filesChanged: 0, insertions: 0, deletions: 0 });
+    expect(await crewDeps.diffStats(repo)).toEqual({ filesChanged: 1, insertions: 1, deletions: 0 });
+  });
+
+  it('reports the timeline from the run log the crew wrote', async () => {
+    const { dir, configPath, logDir } = await tempRoot();
+    const config = JSON.parse(await readFile(configPath, 'utf8'));
+    const github = { listBugIssues: vi.fn().mockResolvedValue([bugIssue({ number: 1, title: 'bug one' })]), findOrCreateDraftPr: vi.fn(), createReportIssue: vi.fn().mockResolvedValue({ number: 99, url: 'https://example.test/issues/99' }) };
+    const processIssue = vi.fn(async (deps: { log: (entry: { actor: string; issue?: number; event: string; cp?: number }) => Promise<void> }, bug: BugIssue): Promise<PipelineResult> => {
+      await deps.log({ actor: 'omega', issue: bug.number, event: 'repro_verified_failing', cp: 3 });
+      return { ledger: newLedger(bug.number, bug.title), outcome: 'pr_ready' };
+    });
+    const runDurably = vi.fn(async (stages: any) => { await stages.scout(); await stages.processQueue(); return stages.report(); });
+    const startedAt = new Date('2026-12-19T05:00:00.000Z');
+
+    const result = await runShiftStart({ config, env: { GITHUB_TOKEN: 'x', SONAR_TOKEN: 'y', OPENAI_API_KEY: 'z' }, out: () => undefined, rootDir: dir, now: () => startedAt, deps: { github, processIssue: processIssue as never, runDurably } });
+
+    expect(result.shiftId).toBe('shift-20261219-050000');
+    expect(await readdir(logDir)).toEqual([`run-${result.shiftId}.jsonl`]);
+    const report = await readFile(result.reportPath!, 'utf8');
+    expect(report).toContain('omega · #1 · repro_verified_failing · (cp 3)');
   });
 });
 

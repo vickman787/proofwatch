@@ -117,6 +117,22 @@ export interface DiffStats {
   deletions: number;
 }
 
+/**
+ * The ref a fix's diff is measured against: the merge base with the fork's base branch, so a
+ * committed fix never measures as zero against HEAD, then the previous commit, then HEAD itself
+ * for a repository with a single commit.
+ */
+export async function diffBaseRef(dir: string, refs: readonly string[] = ['origin/master', 'origin/main']): Promise<string> {
+  for (const ref of refs) {
+    const mergeBase = await execa('git', ['merge-base', 'HEAD', ref], { cwd: dir, reject: false });
+    const sha = (mergeBase.stdout ?? '').trim();
+    if ((mergeBase.exitCode ?? 0) === 0 && sha) return sha;
+  }
+  const previous = await execa('git', ['rev-parse', 'HEAD~1'], { cwd: dir, reject: false });
+  const sha = (previous.stdout ?? '').trim();
+  return (previous.exitCode ?? 0) === 0 && sha ? sha : 'HEAD';
+}
+
 export async function diffStats(dir: string, baseRef: string): Promise<DiffStats> {
   const files = new Map<string, { insertions: number; deletions: number }>();
   const addNumstat = (output: string): void => {

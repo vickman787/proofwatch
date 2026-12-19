@@ -1,4 +1,5 @@
 import type { BugIssue } from '../tools/github.js';
+import type { DiffStats } from '../tools/git.js';
 import { branchNameForIssue } from '../tools/git.js';
 import type { CrewDeps, PipelineConfig, PipelineResult, TirionCallResult } from './types.js';
 import { isTerminal, loadLedger, markNeedsHuman, newLedger, recordAttempt, resetForRetry, transition, withOutputs, type IssueLedger } from '../ledger/ledger.js';
@@ -44,6 +45,27 @@ function failureText(result: TirionCallResult, fallback: string): string {
 function failureOutput(testOutput: string, result: TirionCallResult, fallback: string): string {
   const detail = testOutput.trim();
   return failureText(result, detail || fallback);
+}
+
+export interface DiffOutputs {
+  filesChanged?: number;
+  insertions?: number;
+  deletions?: number;
+}
+
+/**
+ * The diff numbers a fixed issue records. A measurement of all zeros after a commit usually means the
+ * diff was taken against the wrong base, so a recorded non-zero diff is preserved instead of being
+ * overwritten with zeros; with nothing recorded, the fresh measurement wins either way.
+ */
+export function diffOutputs(existing: DiffOutputs, measured: DiffStats): DiffOutputs {
+  const hasMeasured = measured.filesChanged > 0 || measured.insertions > 0 || measured.deletions > 0;
+  const hasRecorded = [existing.filesChanged, existing.insertions, existing.deletions]
+    .some((value) => typeof value === 'number' && value > 0);
+  if (hasMeasured || !hasRecorded) {
+    return { filesChanged: measured.filesChanged, insertions: measured.insertions, deletions: measured.deletions };
+  }
+  return { filesChanged: existing.filesChanged, insertions: existing.insertions, deletions: existing.deletions };
 }
 
 function questionDraft(issue: BugIssue): string {
@@ -253,7 +275,7 @@ export async function processIssue(deps: CrewDeps, issue: BugIssue, config: Pipe
       case 'fix_verified_green': {
         const commitHash = await deps.commitAll(worktree, `proofwatch: fix #${issue.number} ${issue.title}`);
         const stats = await deps.diffStats(worktree);
-        ledger = withOutputs(ledger, { insertions: stats.insertions, deletions: stats.deletions, filesChanged: stats.filesChanged, diffHash: commitHash ?? ledger.outputs.diffHash });
+        ledger = withOutputs(ledger, { ...diffOutputs(ledger.outputs, stats), diffHash: commitHash ?? ledger.outputs.diffHash });
         await persist(deps, ledger);
         await deps.pushBranch(worktree, branch);
         const pr = await deps.findOrCreateDraftPr({ branch, title: `[Proofwatch] Fix #${issue.number}: ${issue.title}`, body: `Proof summary for #${issue.number}\n\nTest: ${ledger.outputs.testPath ?? '—'}\nFailing output: ${ledger.outputs.failingOutput ?? '—'}\nPassing output: ${ledger.outputs.passingOutput ?? '—'}` });

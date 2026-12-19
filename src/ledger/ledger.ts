@@ -253,18 +253,51 @@ export async function saveLedger(dir: string, ledger: IssueLedger): Promise<stri
   return finalPath;
 }
 
-export async function loadLedger(dir: string, issueNumber: number): Promise<IssueLedger | null> {
+/** Default retry budget for a ledger read, in attempts and delay between attempts. */
+export const LOAD_LEDGER_ATTEMPTS = 10;
+export const LOAD_LEDGER_RETRY_MS = 100;
+
+export interface LoadLedgerOptions {
+  /** Total read attempts, the first one included. */
+  attempts?: number;
+  /** Delay between two attempts, in milliseconds. */
+  delayMs?: number;
+  /** Injectable wait, so tests never spend the real retry budget. */
+  sleep?: (ms: number) => Promise<void>;
+}
+
+function defaultSleep(ms: number): Promise<void> {
+  return new Promise<void>((resolveSleep) => { setTimeout(resolveSleep, ms); });
+}
+
+/**
+ * Reads one issue ledger. A writer that is not atomic (a fixture, or an older plain `writeFile`)
+ * can expose an empty or half-written file for a moment, so an unparseable read is retried a few
+ * times before it becomes an error; a file that never parses still throws the parse error.
+ */
+export async function loadLedger(dir: string, issueNumber: number, options: LoadLedgerOptions = {}): Promise<IssueLedger | null> {
   const path = join(dir, `${issueNumber}.json`);
-  try {
-    const contents = await readFile(path, 'utf8');
-    return JSON.parse(contents) as IssueLedger;
-  } catch (error: unknown) {
-    if (error instanceof Error && 'code' in error && (error as NodeJS.ErrnoException).code === 'ENOENT') return null;
-    if (error instanceof SyntaxError) {
-      throw new Error(`Invalid JSON in ledger file ${path}: ${error.message}`);
+  const attempts = Math.max(1, Math.trunc(options.attempts ?? LOAD_LEDGER_ATTEMPTS));
+  const delayMs = Math.max(0, options.delayMs ?? LOAD_LEDGER_RETRY_MS);
+  const sleep = options.sleep ?? defaultSleep;
+  let lastError: SyntaxError | undefined;
+  for (let attempt = 1; attempt <= attempts; attempt += 1) {
+    let contents: string;
+    try {
+      contents = await readFile(path, 'utf8');
+    } catch (error: unknown) {
+      if (error instanceof Error && 'code' in error && (error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+      throw error;
     }
-    throw error;
+    try {
+      return JSON.parse(contents) as IssueLedger;
+    } catch (error: unknown) {
+      if (!(error instanceof SyntaxError)) throw error;
+      lastError = error;
+      if (attempt < attempts) await sleep(delayMs);
+    }
   }
+  throw new Error(`Invalid JSON in ledger file ${path}: ${lastError?.message ?? 'unknown parse error'}`);
 }
 
 export async function listLedgers(dir: string): Promise<IssueLedger[]> {

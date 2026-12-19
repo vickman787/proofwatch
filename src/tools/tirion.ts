@@ -81,6 +81,44 @@ function readUsageNumber(json: TirionResultJson | undefined, field: 'estimated_u
 
 export const TIRION_ERROR_EXCERPT_LIMIT = 500;
 
+/** Dollar prices per million tokens, used only when the session itself carries no price. */
+export const DEFAULT_TIRION_INPUT_USD_PER_MTOK = 0.3;
+export const DEFAULT_TIRION_OUTPUT_USD_PER_MTOK = 1.2;
+
+/** Provider profiles that route through FortyTwo, whose result-json leaves the session unpriced. */
+const TOKEN_PRICED_PROFILES = new Set(['', 'fortytwo', 'openai-compatible', 'openai_compatible']);
+
+/** Whether this provider profile has no session price and must be priced from its usage tokens. */
+export function pricesTirionByTokens(providerProfile?: string): boolean {
+  return TOKEN_PRICED_PROFILES.has(providerProfile?.trim().toLowerCase() ?? '');
+}
+
+function usdPerMtok(env: NodeJS.ProcessEnv, key: string, fallback: number): number {
+  const raw = env[key]?.trim();
+  if (!raw) return fallback;
+  const value = Number(raw);
+  return Number.isFinite(value) && value >= 0 ? value : fallback;
+}
+
+/**
+ * Prices an unpriced FortyTwo session from its token usage. Prices come from
+ * PROOFWATCH_TIRION_INPUT_USD_PER_MTOK / PROOFWATCH_TIRION_OUTPUT_USD_PER_MTOK, so a rehearsal
+ * shows a real spend instead of $0 and the shift's spend cap can actually trip.
+ */
+export function estimateTirionCostUsd(
+  inputTokens: number,
+  outputTokens: number,
+  env: NodeJS.ProcessEnv = process.env,
+  providerProfile?: string
+): number {
+  if (!pricesTirionByTokens(providerProfile)) return 0;
+  if (inputTokens <= 0 && outputTokens <= 0) return 0;
+  const inputPrice = usdPerMtok(env, 'PROOFWATCH_TIRION_INPUT_USD_PER_MTOK', DEFAULT_TIRION_INPUT_USD_PER_MTOK);
+  const outputPrice = usdPerMtok(env, 'PROOFWATCH_TIRION_OUTPUT_USD_PER_MTOK', DEFAULT_TIRION_OUTPUT_USD_PER_MTOK);
+  const usd = (inputTokens / 1_000_000) * inputPrice + (outputTokens / 1_000_000) * outputPrice;
+  return Math.round(usd * 1_000_000) / 1_000_000;
+}
+
 const BEARER_TOKEN_PATTERN = /Bearer\s+\S+/gi;
 const API_KEY_PATTERN = /(sk-|github_pat_|ghp_)[A-Za-z0-9_-]+/g;
 
@@ -99,7 +137,14 @@ function buildTirionFailure(summary: string, exitCode: number, stderr: string, s
   return excerpt ? `${summary} (exit ${exitCode}): ${excerpt}` : `${summary} (exit ${exitCode})`;
 }
 
-export function parseTirionResult(stdout: string, exitCode: number, stderr = ''): TirionRunResult {
+export interface ParseTirionOptions {
+  /** Environment the token prices are read from; defaults to `process.env`. */
+  env?: NodeJS.ProcessEnv;
+  /** The provider profile the call ran on; a FortyTwo profile is priced from its tokens. */
+  providerProfile?: string;
+}
+
+export function parseTirionResult(stdout: string, exitCode: number, stderr = '', options: ParseTirionOptions = {}): TirionRunResult {
   const json = parseJsonFromStdout(stdout);
   if (!json) {
     return {
@@ -116,9 +161,12 @@ export function parseTirionResult(stdout: string, exitCode: number, stderr = '')
   }
 
   const status = asString(json.outcome?.status) ?? 'unknown';
-  const costUsd = readUsageNumber(json, 'estimated_usd_micros') / 1_000_000;
+  const reportedMicros = readUsageNumber(json, 'estimated_usd_micros');
   const inputTokens = readUsageNumber(json, 'input_tokens');
   const outputTokens = readUsageNumber(json, 'output_tokens');
+  const costUsd = reportedMicros > 0
+    ? reportedMicros / 1_000_000
+    : estimateTirionCostUsd(inputTokens, outputTokens, options.env ?? process.env, options.providerProfile);
   const toolCalls = asNumber(json.tools?.calls) ?? 0;
   const finalText = asString(json.final_text) ?? '';
   const error = asString(json.error);
@@ -233,7 +281,10 @@ export async function runTirion(options: TirionRunOptions): Promise<TirionRunRes
       env: { ...process.env, ...options.env },
       timeoutMs
     });
-    const parsed = parseTirionResult(result.stdout, result.exitCode, result.stderr);
+    const parsed = parseTirionResult(result.stdout, result.exitCode, result.stderr, {
+      env: { ...process.env, ...options.env },
+      providerProfile: options.providerProfile
+    });
     if (parsed.status === 'unparseable' && result.exitCode === timedOutExitCode) {
       parsed.status = 'timeout';
     }

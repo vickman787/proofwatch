@@ -1,4 +1,4 @@
-import { mkdtemp, mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, readdir, rename, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -64,9 +64,19 @@ async function writeAttempts(rootDir: string, value: { attempts: number; creates
   await writeFile(join(rootDir, 'pr-attempts.json'), `${JSON.stringify(value, null, 2)}\n`, 'utf8');
 }
 
+/**
+ * Rewrites the fixture ledger the way the plug test's kill poller reads it. The write is atomic
+ * (temp file plus rename) because the plug test SIGKILLs this process mid-run: a plain `writeFile`
+ * truncates the target first, so a kill during the write can leave a zero-byte ledger that the
+ * resumed shift cannot parse.
+ */
 async function ensureLedger(rootDir: string, ledger: IssueLedger): Promise<void> {
-  await mkdir(join(rootDir, '.proofwatch', 'ledger'), { recursive: true });
-  await writeFile(join(rootDir, '.proofwatch', 'ledger', `${ledger.issueNumber}.json`), `${JSON.stringify(ledger, null, 2)}\n`, 'utf8');
+  const dir = join(rootDir, '.proofwatch', 'ledger');
+  await mkdir(dir, { recursive: true });
+  const finalPath = join(dir, `${ledger.issueNumber}.json`);
+  const tmpPath = `${finalPath}.tmp-fixture-${process.pid}-${ledger.checkpoint}`;
+  await writeFile(tmpPath, `${JSON.stringify(ledger, null, 2)}\n`, 'utf8');
+  await rename(tmpPath, finalPath);
 }
 
 export async function runFixtureShift(rootDir: string, out?: (l: string) => void): Promise<void> {

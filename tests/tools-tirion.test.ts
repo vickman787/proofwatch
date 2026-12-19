@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { chmod, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { parseTirionResult, resolveTirionSettings, runTirion } from '../src/tools/tirion.js';
+import { estimateTirionCostUsd, parseTirionResult, resolveTirionSettings, runTirion } from '../src/tools/tirion.js';
 import type { ProofwatchConfig } from '../src/config.js';
 
 const baseConfig: ProofwatchConfig = {
@@ -217,6 +217,66 @@ describe('parseTirionResult', () => {
       status: 'completed',
       finalText: 'tail'
     });
+  });
+});
+
+describe('token-priced cost estimation', () => {
+  const unpricedResult = (usage: Record<string, unknown>): string =>
+    JSON.stringify({ outcome: { status: 'completed' }, final_text: 'done', usage: { session: usage } });
+
+  it('prices an unpriced openai_compatible session at the default 0.30/1.20 per Mtok', () => {
+    const result = parseTirionResult(
+      unpricedResult({ estimated_usd_micros: null, input_tokens: 2_000_000, output_tokens: 1_000_000 }),
+      0,
+      '',
+      { env: {}, providerProfile: 'openai_compatible' }
+    );
+
+    expect(result.costUsd).toBe(1.8);
+    expect(estimateTirionCostUsd(2_000_000, 1_000_000, {}, 'openai_compatible')).toBe(1.8);
+  });
+
+  it('prices an absent session price from tokens too', () => {
+    const result = parseTirionResult(unpricedResult({ input_tokens: 1_000_000, output_tokens: 1_000_000 }), 0, '', {
+      env: {},
+      providerProfile: 'openai_compatible'
+    });
+
+    expect(result.costUsd).toBe(1.5);
+  });
+
+  it('lets the env price overrides change the estimate', () => {
+    const env = { PROOFWATCH_TIRION_INPUT_USD_PER_MTOK: '3', PROOFWATCH_TIRION_OUTPUT_USD_PER_MTOK: '15' };
+    const result = parseTirionResult(
+      unpricedResult({ input_tokens: 1_000_000, output_tokens: 1_000_000 }),
+      0,
+      '',
+      { env, providerProfile: 'openai_compatible' }
+    );
+
+    expect(result.costUsd).toBe(18);
+    expect(estimateTirionCostUsd(1_000_000, 1_000_000, env, 'openai_compatible')).toBe(18);
+  });
+
+  it('keeps a reported estimated_usd_micros over the estimate', () => {
+    const result = parseTirionResult(
+      unpricedResult({ estimated_usd_micros: 2_500_000, input_tokens: 1_000_000, output_tokens: 1_000_000 }),
+      0,
+      '',
+      { env: { PROOFWATCH_TIRION_INPUT_USD_PER_MTOK: '300', PROOFWATCH_TIRION_OUTPUT_USD_PER_MTOK: '1500' }, providerProfile: 'openai_compatible' }
+    );
+
+    expect(result.costUsd).toBe(2.5);
+  });
+
+  it('yields zero when the session reports no tokens', () => {
+    const result = parseTirionResult(unpricedResult({ input_tokens: 0, output_tokens: 0 }), 0, '', {
+      env: {},
+      providerProfile: 'openai_compatible'
+    });
+
+    expect(result.costUsd).toBe(0);
+    expect(estimateTirionCostUsd(0, 0, {}, 'openai_compatible')).toBe(0);
   });
 });
 

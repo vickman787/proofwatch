@@ -8,12 +8,12 @@ import { runRegressionRechecks } from '../crew/recheck.js';
 import { runShiftDurably, errorTail, type ShiftStages } from '../crew/omega.js';
 import type { BugIssue, DraftPrResult } from '../tools/github.js';
 import { GithubFork } from '../tools/github.js';
-import { diffStats as gitDiffStats, ensureTargetClone as gitEnsureTargetClone, ensureWorktree as gitEnsureWorktree, changedFiles as gitChangedFiles, commitAll as gitCommitAll, pushBranch as gitPushBranch } from '../tools/git.js';
+import { diffBaseRef as gitDiffBaseRef, diffStats as gitDiffStats, ensureTargetClone as gitEnsureTargetClone, ensureWorktree as gitEnsureWorktree, changedFiles as gitChangedFiles, commitAll as gitCommitAll, pushBranch as gitPushBranch } from '../tools/git.js';
 import { resolveTirionSettings, runTirion } from '../tools/tirion.js';
 import { runPytest, runSingleTest as runSingleTestTool, isCollectionError } from '../tools/tests.js';
 import { SonarClient } from '../tools/sonar.js';
 import { isTerminal, markNeedsHuman, newLedger, loadLedger as loadLedgerFile, listLedgers, saveLedger as saveLedgerFile, type IssueLedger } from '../ledger/ledger.js';
-import { RunLog, type LogActor } from '../ledger/log.js';
+import { RunLog, runLogFileName, type LogActor } from '../ledger/log.js';
 
 export interface ShiftRuntimeDeps {
   github: { listBugIssues(label?: string): Promise<BugIssue[]>; findOrCreateDraftPr(o: { branch: string; title: string; body: string; base?: string }): Promise<DraftPrResult>; createReportIssue(o: { title: string; body: string }): Promise<{ number: number; url: string }>; pushWorktreeBranch?(worktreeDir: string, branch: string): Promise<{ branch: string; sha: string }> };
@@ -128,7 +128,7 @@ async function recordIssueError(crewDeps: CrewDeps, issue: BugIssue, reason: str
   return marked;
 }
 
-export function buildCrewDeps(options: ShiftStartOptions, ctx: { rootDir: string; shiftPath: string; shiftState: { spentUsd: number; queue: Promise<void> } }): CrewDeps {
+export function buildCrewDeps(options: ShiftStartOptions, ctx: { rootDir: string; shiftPath: string; shiftState: { spentUsd: number; queue: Promise<void> }; shiftId: string }): CrewDeps {
   const env = options.env ?? process.env;
   const config = options.config;
   const rootDir = ctx.rootDir;
@@ -138,7 +138,7 @@ export function buildCrewDeps(options: ShiftStartOptions, ctx: { rootDir: string
   const worktreesDir = resolve(rootDir, '.proofwatch/worktrees');
   const omegaStore = resolve(rootDir, '.proofwatch/omega-store');
   void omegaStore;
-  const runLogPath = resolve(logDir, `run-${Date.now()}.jsonl`);
+  const runLogPath = resolve(logDir, runLogFileName(ctx.shiftId));
   const runLog = new RunLog(runLogPath);
   const sonar = new SonarClient({ token: env.SONAR_TOKEN });
   const github = options.deps?.github ?? new GithubFork({ forkRepo: config.forkRepo, token: env.GITHUB_TOKEN });
@@ -176,7 +176,9 @@ export function buildCrewDeps(options: ShiftStartOptions, ctx: { rootDir: string
     },
     diffStats: async (cwd) => {
       try {
-        return await gitDiffStats(cwd, 'HEAD');
+        // A fix is measured from the merge base with the base branch: the fix is already committed
+        // when this runs, so diffing against HEAD would report zero files.
+        return await gitDiffStats(cwd, await gitDiffBaseRef(cwd));
       } catch {
         return { filesChanged: 0, insertions: 0, deletions: 0 };
       }
@@ -226,7 +228,7 @@ export async function runShiftStart(options: ShiftStartOptions): Promise<{ shift
     return { shiftId, dryRun: true, ranked, results, spentUsd: shift.spentUsd };
   }
   const shiftState = { spentUsd: shift.spentUsd, queue: Promise.resolve() };
-  const crewDeps = buildCrewDeps(options, { rootDir, shiftPath, shiftState });
+  const crewDeps = buildCrewDeps(options, { rootDir, shiftPath, shiftState, shiftId });
   let reportPath: string | undefined;
   let reportIssueUrl: string | undefined;
   const stageContext = { shiftId, startedAt: shift.startedAt, spentUsd: shiftState.spentUsd, spendCapUsd: shift.spendCapUsd };
@@ -295,7 +297,7 @@ export async function runShiftStart(options: ShiftStartOptions): Promise<{ shift
     report: async () => {
       if (reportRan) return { reportPath, reportIssueUrl };
       reportRan = true;
-      const report = buildMorningReport(await listLedgers(resolve(rootDir, options.config.ledgerDir)), await new RunLog(resolve(rootDir, options.config.logDir, `run-${shiftId}.jsonl`)).readAll(), { ...stageContext, spentUsd: crewDeps.spentUsd() });
+      const report = buildMorningReport(await listLedgers(resolve(rootDir, options.config.ledgerDir)), await new RunLog(resolve(rootDir, options.config.logDir, runLogFileName(shiftId))).readAll(), { ...stageContext, spentUsd: crewDeps.spentUsd() });
       await mkdir(resolve(rootDir, 'reports'), { recursive: true });
       reportPath = resolve(rootDir, 'reports', `morning-${shiftId}.md`);
       const markdown = renderMorningReportMarkdown(report);

@@ -110,7 +110,54 @@ describe('ledger', () => {
     expect(await loadLedger(dir, 999)).toBeNull();
     await saveLedger(dir, issue());
     await writeFile(join(dir, '12.json'), '{', 'utf8');
-    await expect(loadLedger(dir, 12)).rejects.toThrow(/12\.json/);
+    await expect(loadLedger(dir, 12, { attempts: 2, delayMs: 1 })).rejects.toThrow(/12\.json/);
+  });
+
+  it('reads a ledger again when a partial write becomes valid JSON', async () => {
+    const dir = await tempDir();
+    const path = join(dir, '431.json');
+    await writeFile(path, '', 'utf8');
+    const pending = loadLedger(dir, 431);
+    setTimeout(() => { void writeFile(path, `${JSON.stringify(issue())}\n`, 'utf8'); }, 200);
+    await expect(pending).resolves.toEqual(issue());
+  });
+
+  it('retries on the injectable schedule until the ledger parses', async () => {
+    const dir = await tempDir();
+    const path = join(dir, '431.json');
+    await writeFile(path, '{"issueNumber": 4', 'utf8');
+    const sleeps: number[] = [];
+    const pending = loadLedger(dir, 431, {
+      attempts: 3,
+      delayMs: 25,
+      sleep: async (ms) => {
+        sleeps.push(ms);
+        if (sleeps.length === 2) await writeFile(path, `${JSON.stringify(issue())}\n`, 'utf8');
+      }
+    });
+    await expect(pending).resolves.toMatchObject({ issueNumber: 431 });
+    expect(sleeps).toEqual([25, 25]);
+  });
+
+  it('throws once every retry is spent on JSON that never parses', async () => {
+    const dir = await tempDir();
+    await writeFile(join(dir, '12.json'), '{"issueNumber":', 'utf8');
+    const sleeps: number[] = [];
+    const sleep = async (ms: number): Promise<void> => { sleeps.push(ms); };
+    await expect(loadLedger(dir, 12, { attempts: 5, delayMs: 25, sleep })).rejects.toThrow(/Invalid JSON in ledger file .*12\.json/);
+    expect(sleeps).toEqual([25, 25, 25, 25]);
+    // A zero attempt budget is clamped to one read, so a corrupt file still fails.
+    await expect(loadLedger(dir, 12, { attempts: 0, delayMs: 0, sleep })).rejects.toThrow(/12\.json/);
+  });
+
+  it('never waits for a complete ledger or a missing one', async () => {
+    const dir = await tempDir();
+    await saveLedger(dir, issue());
+    const sleeps: number[] = [];
+    const options = { sleep: async (ms: number): Promise<void> => { sleeps.push(ms); } };
+    expect(await loadLedger(dir, 431, options)).toEqual(issue());
+    expect(await loadLedger(dir, 999, options)).toBeNull();
+    expect(sleeps).toEqual([]);
   });
 
   it('lists ledgers sorted and ignores tmp files', async () => {

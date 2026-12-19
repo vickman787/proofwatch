@@ -12,6 +12,11 @@ export interface LogEntry {
   detail?: Record<string, unknown>;
 }
 
+/** The run log one shift writes and the morning report reads; both must agree on this name. */
+export function runLogFileName(shiftId: string): string {
+  return `run-${shiftId}.jsonl`;
+}
+
 export function formatLogLine(entry: LogEntry): string {
   const time = new Date(entry.ts).toISOString().slice(11, 19);
   const parts = [time, entry.actor];

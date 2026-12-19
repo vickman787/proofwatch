@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { BugIssue } from '../src/tools/github.js';
 import type { CrewDeps, TirionCallResult } from '../src/crew/types.js';
-import { buildFixPrompt, buildReproPrompt, parseApiChange, parseTestPath, processIssue } from '../src/crew/pipeline.js';
+import { buildFixPrompt, buildReproPrompt, diffOutputs, parseApiChange, parseTestPath, processIssue } from '../src/crew/pipeline.js';
 import { markNeedsHuman, newLedger, resetForRetry, transition, withOutputs, type IssueLedger } from '../src/ledger/ledger.js';
 
 function issue(number: number, title = 'Bug title', body = 'This bug has enough detail to reproduce and fix.'): BugIssue {
@@ -36,6 +36,7 @@ function makeDeps(script: {
   changedFiles?: string[][];
   loadLedger?: IssueLedger | null;
   spent?: number;
+  diffStats?: Array<{ filesChanged: number; insertions: number; deletions: number }>;
 }) {
   const calls: CallLog = { tirion: [], tests: [], suite: [], log: [], saves: [], pr: 0, gate: 0 };
   let spent = script.spent ?? 0;
@@ -45,6 +46,7 @@ function makeDeps(script: {
   let tirionIndex = 0;
   let gateIndex = 0;
   let sonarIndex = 0;
+  let diffIndex = 0;
   return {
     deps: {
       tirion: async (prompt: string, cwd: string, bug: BugIssue) => {
@@ -66,7 +68,7 @@ function makeDeps(script: {
       changedFiles: async () => script.changedFiles?.[Math.max(0, tirionIndex - 1)] ?? [],
       commitAll: vi.fn(async () => `commit-${calls.pr + 1}`),
       pushBranch: vi.fn(async () => undefined),
-      diffStats: vi.fn(async () => ({ filesChanged: 2, insertions: 10, deletions: 3 })),
+      diffStats: vi.fn(async () => script.diffStats?.[diffIndex++] ?? { filesChanged: 2, insertions: 10, deletions: 3 }),
       findOrCreateDraftPr: vi.fn(async () => ({ number: ++calls.pr, url: `https://example.test/pr/${calls.pr}`, created: true })),
       pollGate: vi.fn(async () => ({ status: script.gateStatuses?.[gateIndex++] ?? 'OK', conditions: [] })),
       sonarIssues: vi.fn(async () => script.sonarIssues?.[Math.max(0, sonarIndex++)] ?? []),
