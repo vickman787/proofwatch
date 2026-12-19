@@ -32,6 +32,19 @@ describe('parsePytestSummary', () => {
   it('returns zero counts when no tests ran', () => {
     expect(parsePytestSummary('collected 0 items\n\nno tests ran in 0.00s')).toEqual({ passed: 0, failed: 0, errors: 0, skipped: 0 });
   });
+
+  it('parses a CI-shaped failing summary', () => {
+    expect(parsePytestSummary('F  [100%]\nFAILED test_calc.py::test_add - assert -1 == 5\n1 failed in 0.03s')).toEqual({
+      passed: 0,
+      failed: 1,
+      errors: 0,
+      skipped: 0
+    });
+  });
+
+  it('parses a CI-shaped passing summary', () => {
+    expect(parsePytestSummary('1 passed in 0.01s')).toEqual({ passed: 1, failed: 0, errors: 0, skipped: 0 });
+  });
 });
 
 describe('runPytest', () => {
@@ -69,6 +82,16 @@ describe('runPytest', () => {
     expect(spawnError.output).toContain('python3: not found');
   });
 
+  it('treats a spawn failure without an exit code as a failure', async () => {
+    const result = await runPytest({
+      cwd: '/work',
+      execFn: async () => ({ stdout: '', stderr: 'spawn ENOENT', exitCode: undefined })
+    });
+    expect(result.passed).toBe(false);
+    expect(result.exitCode).toBe(127);
+    expect(result.output).toContain('spawn ENOENT');
+  });
+
   it('handles empty outputs as zero counts', async () => {
     expect(parsePytestSummary('')).toEqual({ passed: 0, failed: 0, errors: 0, skipped: 0 });
   });
@@ -97,7 +120,8 @@ describe('isCollectionError', () => {
 
 describe('integration with pytest', () => {
   it('skips when pytest is unavailable', async () => {
-    const probe = await runPytest({ cwd: process.cwd(), pythonBin: 'python3' });
+    const pythonBin = process.env.PYTHON_BIN ?? 'python3';
+    const probe = await runPytest({ cwd: process.cwd(), pythonBin });
     if (probe.exitCode !== 0) {
       expect(true).toBe(true);
       return;
@@ -111,17 +135,23 @@ describe('integration with pytest', () => {
     await writeFile(join(dir, 'calc.py'), 'def add(a, b):\n    return a - b\n');
     await writeFile(join(dir, 'test_calc.py'), 'from calc import add\n\n\ndef test_add():\n    assert add(2, 3) == 5\n');
 
-    const pytestProbe = await execa('/tmp/pw-venv/bin/python', ['-m', 'pytest', '--version'], { cwd: dir, reject: false });
-    if ((pytestProbe.exitCode ?? 0) !== 0) {
+    const pythonBin = process.env.PYTHON_BIN ?? 'python3';
+    let pytestProbe: { exitCode?: number } | undefined;
+    try {
+      pytestProbe = await execa(pythonBin, ['-m', 'pytest', '--version'], { cwd: dir, reject: false });
+    } catch {
+      pytestProbe = undefined;
+    }
+    if (!pytestProbe || pytestProbe.exitCode !== 0) {
       return;
     }
 
-    const failing = await runSingleTest({ cwd: dir, testPath: 'test_calc.py', pythonBin: '/tmp/pw-venv/bin/python' });
+    const failing = await runSingleTest({ cwd: dir, testPath: 'test_calc.py', pythonBin });
     expect(failing.passed).toBe(false);
     expect(failing.summary.failed).toBe(1);
 
     await writeFile(join(dir, 'calc.py'), 'def add(a, b):\n    return a + b\n');
-    const passing = await runSingleTest({ cwd: dir, testPath: 'test_calc.py', pythonBin: '/tmp/pw-venv/bin/python' });
+    const passing = await runSingleTest({ cwd: dir, testPath: 'test_calc.py', pythonBin });
     expect(passing.passed).toBe(true);
     expect(passing.summary.passed).toBe(1);
   });

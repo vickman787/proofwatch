@@ -1,0 +1,164 @@
+import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { describe, expect, it, vi } from 'vitest';
+import { runCli } from '../src/cli.js';
+import { buildCrewDeps, parseStartArgs, runShiftStart } from '../src/shift/start.js';
+import { newLedger, saveLedger, transition, withOutputs, type IssueLedger } from '../src/ledger/ledger.js';
+import type { BugIssue } from '../src/tools/github.js';
+import type { PipelineResult } from '../src/crew/types.js';
+
+function bugIssue(overrides: Partial<BugIssue> & Pick<BugIssue, 'number' | 'title'>): BugIssue {
+  return {
+    number: overrides.number,
+    title: overrides.title,
+    body: overrides.body ?? 'This bug reproduces with a detailed explanation and steps to reproduce.```py\nprint("oops")\n```',
+    labels: overrides.labels ?? ['bug'],
+    url: overrides.url ?? `https://example.test/issues/${overrides.number}`,
+    createdAt: overrides.createdAt ?? '2026-12-19T00:00:00.000Z',
+    comments: overrides.comments ?? 1
+  };
+}
+
+function makeIo() {
+  const out: string[] = [];
+  const err: string[] = [];
+  return {
+    io: {
+      out: (line: string) => out.push(line),
+      err: (line: string) => err.push(line)
+    },
+    out,
+    err
+  };
+}
+
+async function tempRoot() {
+  const dir = await mkdtemp(join(tmpdir(), 'proofwatch-start-'));
+  const configPath = join(dir, 'proofwatch.config.json');
+  const ledgerDir = join(dir, 'ledger');
+  const logDir = join(dir, 'logs');
+  await writeFile(configPath, JSON.stringify({ forkRepo: 'owner/repo', sonarProjectKey: 'key', ledgerDir, logDir, spendCapUsd: 12, maxIssuesPerNight: 5 }, null, 2), 'utf8');
+  return { dir, configPath, ledgerDir, logDir };
+}
+
+describe('parseStartArgs', () => {
+  it('parses valid flags', () => {
+    expect(parseStartArgs(['--dry-run', '--max-issues', '3', '--issue', '7'])).toEqual({ dryRun: true, maxIssues: 3, issue: 7 });
+  });
+
+  it('rejects invalid flags', () => {
+    expect(() => parseStartArgs(['--max-issues'])).toThrow('Missing value for --max-issues');
+    expect(() => parseStartArgs(['--issue', 'abc'])).toThrow('Invalid value for --issue: abc');
+  });
+
+  it('rejects unknown flags', () => {
+    expect(() => parseStartArgs(['--bogus'])).toThrow('Unknown flag: --bogus');
+  });
+
+  it('parses --recheck-minutes into an interval', () => {
+    expect(parseStartArgs(['--recheck-minutes', '45'])).toEqual({ recheckIntervalMs: 45 * 60000 });
+    expect(parseStartArgs(['--dry-run', '--recheck-minutes', '1'])).toEqual({ dryRun: true, recheckIntervalMs: 60000 });
+  });
+
+  it('rejects invalid recheck minutes', () => {
+    expect(() => parseStartArgs(['--recheck-minutes'])).toThrow('Missing value for --recheck-minutes');
+    expect(() => parseStartArgs(['--recheck-minutes', '0'])).toThrow('Invalid value for --recheck-minutes: 0');
+    expect(() => parseStartArgs(['--recheck-minutes', '1.5'])).toThrow('Invalid value for --recheck-minutes: 1.5');
+    expect(() => parseStartArgs(['--recheck-minutes', 'soon'])).toThrow('Invalid value for --recheck-minutes: soon');
+  });
+});
+
+describe('runShiftStart', () => {
+  it('reports missing token names without secrets', async () => {
+    const { dir } = await tempRoot();
+    await writeFile(join(dir, 'proofwatch.config.json'), JSON.stringify({ forkRepo: 'owner/repo', sonarProjectKey: 'key', ledgerDir: join(dir, 'ledger'), logDir: join(dir, 'logs'), spendCapUsd: 12 }, null, 2), 'utf8');
+    await expect(runShiftStart({ config: JSON.parse(await readFile(join(dir, 'proofwatch.config.json'), 'utf8')), env: { GITHUB_TOKEN: '', SONAR_TOKEN: '', OPENAI_API_KEY: '' }, rootDir: dir })).rejects.toThrow('Missing required environment variable(s): GITHUB_TOKEN, SONAR_TOKEN. Set them in your environment (never commit them).');
+  });
+
+  it('dry-runs and writes shift state', async () => {
+    const { dir, configPath } = await tempRoot();
+    const issue = bugIssue({ number: 1, title: 'bug one' });
+    const github = { listBugIssues: vi.fn().mockResolvedValue([issue]), findOrCreateDraftPr: vi.fn(), createReportIssue: vi.fn() };
+    const sink = makeIo();
+    const result = await runShiftStart({ config: JSON.parse(await readFile(configPath, 'utf8')), env: { GITHUB_TOKEN: 'x', SONAR_TOKEN: 'y', OPENAI_API_KEY: 'z' }, out: sink.io.out, rootDir: dir, dryRun: true, deps: { github, runDurably: vi.fn(), processIssue: vi.fn() as never } });
+    expect(result.dryRun).toBe(true);
+    expect(sink.out.join('\n')).toContain('#1 score');
+    expect(github.findOrCreateDraftPr).not.toHaveBeenCalled();
+    expect(github.createReportIssue).not.toHaveBeenCalled();
+    const shift = JSON.parse(await readFile(join(dir, '.proofwatch/shift.json'), 'utf8'));
+    expect(shift.dryRun).toBe(true);
+    expect(shift.endedAt).toBeTruthy();
+  });
+
+  it('runs the queue once, reports, and tracks spend', async () => {
+    const { dir, configPath, ledgerDir, logDir } = await tempRoot();
+    const config = JSON.parse(await readFile(configPath, 'utf8'));
+    await mkdir(ledgerDir, { recursive: true });
+    await mkdir(logDir, { recursive: true });
+    await writeFile(join(logDir, 'run-000.jsonl'), JSON.stringify({ ts: '2026-12-19T05:00:00.000Z', actor: 'proofwatch', event: 'start', detail: {} }) + '\n', 'utf8');
+    const issues = [bugIssue({ number: 1, title: 'bug one' }), bugIssue({ number: 2, title: 'bug two' })];
+    const github = { listBugIssues: vi.fn().mockResolvedValue(issues), findOrCreateDraftPr: vi.fn().mockResolvedValue({ number: 11, url: 'https://example.test/pr/11', created: true }), createReportIssue: vi.fn().mockResolvedValue({ number: 99, url: 'https://example.test/issues/99' }) };
+    const processIssue = vi.fn(async (deps: any, issue: BugIssue): Promise<PipelineResult> => { deps.recordSpend(0.5); return { ledger: newLedger(issue.number, issue.title) as IssueLedger, outcome: 'pr_ready' }; });
+    const runDurably = vi.fn(async (stages: any) => { await stages.scout(); await stages.processQueue(); await stages.processQueue(); await stages.gateSummary(); return stages.report(); });
+    const result = await runShiftStart({ config, env: { GITHUB_TOKEN: 'x', SONAR_TOKEN: 'y', OPENAI_API_KEY: 'z', PYTHON_BIN: '/tmp/pw-venv/bin/python' }, out: () => undefined, rootDir: dir, deps: { github, processIssue, runDurably } });
+    expect(processIssue).toHaveBeenCalledTimes(2);
+    expect(github.createReportIssue).toHaveBeenCalledTimes(1);
+    expect(result.results).toHaveLength(2);
+    expect(result.reportPath).toContain(join(dir, 'reports'));
+    expect(result.reportIssueUrl).toBe('https://example.test/issues/99');
+    const reportExists = await readFile(result.reportPath!, 'utf8');
+    expect(reportExists).toContain('# Morning Report');
+    const shift = JSON.parse(await readFile(join(dir, '.proofwatch/shift.json'), 'utf8'));
+    expect(shift.spentUsd).toBe(1);
+    expect(shift.endedAt).toBeTruthy();
+  });
+
+  it('rechecks ready branches after the queue when an interval is set', async () => {
+    const { dir, configPath, ledgerDir } = await tempRoot();
+    const config = JSON.parse(await readFile(configPath, 'utf8'));
+    const gatePassed = transition(transition(transition(transition(transition(transition(transition(newLedger(5, 'ready'), 'triaged'), 'repro_writing'), 'repro_verified_failing'), 'fix_writing'), 'fix_verified_green'), 'gate_pending'), 'gate_passed');
+    await saveLedger(ledgerDir, transition(withOutputs(gatePassed, { branch: 'fix/5' }), 'pr_ready'));
+    const github = { listBugIssues: vi.fn().mockResolvedValue([bugIssue({ number: 1, title: 'bug one' })]), findOrCreateDraftPr: vi.fn(), createReportIssue: vi.fn().mockResolvedValue({ number: 99, url: 'https://example.test/issues/99' }) };
+    const processIssue = vi.fn(async (): Promise<PipelineResult> => ({ ledger: newLedger(1, 'bug one'), outcome: 'pr_ready' }));
+    const runDurably = vi.fn(async (stages: any) => { await stages.scout(); await stages.processQueue(); return stages.report(); });
+    const sink = makeIo();
+    await runShiftStart({ config, env: { GITHUB_TOKEN: 'x', SONAR_TOKEN: 'y', OPENAI_API_KEY: 'z' }, out: sink.io.out, rootDir: dir, recheckIntervalMs: 45 * 60000, recheckUntilMs: 0, deps: { github, processIssue, runDurably } });
+    expect(sink.out.join('\n')).toContain('recheck cycles 0 · checks 0 · failing 0');
+  });
+
+  it('filters by issue and errors when issue is missing', async () => {
+    const { dir, configPath } = await tempRoot();
+    const github = { listBugIssues: vi.fn().mockResolvedValue([bugIssue({ number: 3, title: 'three' })]), findOrCreateDraftPr: vi.fn(), createReportIssue: vi.fn() };
+    await expect(runShiftStart({ config: JSON.parse(await readFile(configPath, 'utf8')), env: { GITHUB_TOKEN: 'x', SONAR_TOKEN: 'y', OPENAI_API_KEY: 'z' }, rootDir: dir, issue: 99, deps: { github, processIssue: vi.fn() as never, runDurably: vi.fn() as never } })).rejects.toThrow('Issue #99 not found');
+  });
+
+  it('resumes from unfinished state', async () => {
+    const { dir, configPath } = await tempRoot();
+    await mkdir(join(dir, '.proofwatch'), { recursive: true });
+    await writeFile(join(dir, '.proofwatch', 'shift.json'), JSON.stringify({ shiftId: 'shift-old', startedAt: '2026-12-19T00:00:00.000Z', spentUsd: 2, spendCapUsd: 12, crashes: 1, resumes: 0, dryRun: false }), 'utf8');
+    const github = { listBugIssues: vi.fn().mockResolvedValue([bugIssue({ number: 1, title: 'one' })]), findOrCreateDraftPr: vi.fn(), createReportIssue: vi.fn() };
+    const result = await runShiftStart({ config: JSON.parse(await readFile(configPath, 'utf8')), env: { GITHUB_TOKEN: 'x', SONAR_TOKEN: 'y', OPENAI_API_KEY: 'z' }, rootDir: dir, dryRun: true, deps: { github, processIssue: vi.fn() as never, runDurably: vi.fn() as never } });
+    const shift = JSON.parse(await readFile(join(dir, '.proofwatch/shift.json'), 'utf8'));
+    expect(shift.resumes).toBe(1);
+    expect(result.shiftId).toMatch(/^shift-/);
+  });
+});
+
+describe('runCli start', () => {
+  it('accepts dry run and rejects bad flags', async () => {
+    const { dir, configPath } = await tempRoot();
+    const sink = makeIo();
+    const code = await runCli(['shift', 'start', '--dry-run'], sink.io, configPath, { env: { GITHUB_TOKEN: 'x', SONAR_TOKEN: 'y', OPENAI_API_KEY: 'z' }, startDeps: { github: { listBugIssues: vi.fn().mockResolvedValue([]), findOrCreateDraftPr: vi.fn(), createReportIssue: vi.fn() }, processIssue: vi.fn() as never, runDurably: vi.fn() as never } });
+    expect(code).toBe(0);
+    expect(() => parseStartArgs(['--bad'])).toThrow('Unknown flag: --bad');
+  });
+
+  it('returns 1 for missing tokens', async () => {
+    const { configPath } = await tempRoot();
+    const sink = makeIo();
+    const code = await runCli(['shift', 'start'], sink.io, configPath, { env: { GITHUB_TOKEN: '', SONAR_TOKEN: '', OPENAI_API_KEY: '' } });
+    expect(code).toBe(1);
+    expect(sink.err.join('\n')).toContain('Missing required environment variable(s): GITHUB_TOKEN, SONAR_TOKEN');
+  });
+});
