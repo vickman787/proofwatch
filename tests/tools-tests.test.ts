@@ -69,6 +69,10 @@ describe('runPytest', () => {
     expect(spawnError.output).toContain('python3: not found');
   });
 
+  it('handles empty outputs as zero counts', async () => {
+    expect(parsePytestSummary('')).toEqual({ passed: 0, failed: 0, errors: 0, skipped: 0 });
+  });
+
   it('truncates long combined output to the last 20000 characters', async () => {
     const long = 'a'.repeat(21000);
     const result = await runPytest({

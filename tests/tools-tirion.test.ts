@@ -111,6 +111,26 @@ describe('parseTirionResult', () => {
   it('marks timeouts when exit code is 124 and output is empty', () => {
     expect(parseTirionResult('', 124)).toMatchObject({ status: 'timeout', ok: false, exitCode: 124 });
   });
+
+  it('falls back to unknown status and zero defaults for partial JSON', () => {
+    expect(parseTirionResult(JSON.stringify({ final_text: 5, tools: { calls: 'x' } }), 0)).toMatchObject({
+      ok: false,
+      status: 'unknown',
+      finalText: '',
+      costUsd: 0,
+      inputTokens: 0,
+      outputTokens: 0,
+      toolCalls: 0
+    });
+  });
+
+  it('parses a JSON object from the last non-empty line even when the whole stdout is invalid', () => {
+    expect(parseTirionResult(`{"broken":\nnope\n${JSON.stringify({ outcome: { status: 'completed' }, final_text: 'tail' })}`, 0)).toMatchObject({
+      ok: true,
+      status: 'completed',
+      finalText: 'tail'
+    });
+  });
 });
 
 describe('runTirion', () => {
@@ -190,5 +210,17 @@ describe('runTirion', () => {
     });
 
     expect(timeoutArg).toBe('2');
+  });
+
+  it('maps a timed out spawn failure to timeout', async () => {
+    const result = await runTirion({
+      prompt: 'fix it',
+      cwd: '/work',
+      spawnFn: async () => {
+        throw Object.assign(new Error('timed out'), { timedOut: true });
+      }
+    });
+
+    expect(result).toMatchObject({ ok: false, status: 'spawn_error', exitCode: 1 });
   });
 });
