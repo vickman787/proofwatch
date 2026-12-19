@@ -1,0 +1,35 @@
+{
+  "name": "proofwatch",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Turns bug reports into proof: an overnight Omega crew that proves bug issues with failing tests, fixes them through Tirion, and gates every fix on SonarQube.",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "bin": {
+    "proofwatch": "dist/index.js"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:coverage": "vitest run --coverage",
+    "start": "tsx src/index.ts"
+  },
+  "dependencies": {
+    "@future-agi/omega-core": "1.5.0",
+    "@future-agi/omega-memory": "1.5.0",
+    "@future-agi/omega-sdk": "1.5.0",
+    "@octokit/rest": "22.0.1",
+    "execa": "10.2.1",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.12",
+    "@vitest/coverage-v8": "5.1.2",
+    "tsx": "4.23.16",
+    "typescript": "7.1.2",
+    "vitest": "5.1.2"
+  }
+}

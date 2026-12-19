@@ -1,0 +1,12 @@
+{
+  "forkRepo": "REPLACE_ME/proofwatch-target",
+  "issueLabel": "bug",
+  "maxIssuesPerNight": 15,
+  "spendCapUsd": 20,
+  "reportBy": "06:00",
+  "sonarProjectKey": "REPLACE_ME_target",
+  "model": "openai:gpt-5.4-mini",
+  "tirionModel": "gpt-5.4-mini",
+  "ledgerDir": ".proofwatch/ledger",
+  "logDir": "logs"
+}
