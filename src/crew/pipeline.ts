@@ -186,7 +186,8 @@ export async function processIssue(deps: CrewDeps, issue: BugIssue, config: Pipe
         await persist(deps, ledger);
         const testPath = ledger.outputs.testPath ?? firstTestPath(await deps.changedFiles(worktree));
         const result = await deps.tirion(buildFixPrompt(issue, testPath ?? '', { sonarFindings: ledger.outputs.sonarFindings, previousFailure: ledger.outputs.failingOutput }), worktree, issue);
-        if ((result as TirionCallResult).costUsd != null) deps.recordSpend((result as TirionCallResult).costUsd);
+        const costUsd = (result as TirionCallResult).costUsd ?? 0;
+        deps.recordSpend(costUsd);
         const apiChange = parseApiChange(result.finalText);
         if (apiChange) {
           ledger = markNeedsHuman(ledger, `api_change: ${apiChange}`);

@@ -4,8 +4,8 @@ import { dirname } from 'node:path';
 
 async function runGit(dir: string, args: string[]): Promise<{ stdout: string; stderr: string; exitCode: number }> {
   const result = await execa('git', args, { cwd: dir, reject: false });
-  const stdout = result.stdout ?? '';
-  const stderr = result.stderr ?? '';
+  const stdout = result.stdout;
+  const stderr = result.stderr;
   if ((result.exitCode ?? 0) !== 0) {
     throw new Error(`git ${args[0]} failed: ${stderr || stdout}`);
   }
@@ -76,9 +76,9 @@ export async function ensureWorktree(options: { repoDir: string; worktreeDir: st
 export async function removeWorktree(repoDir: string, worktreeDir: string): Promise<void> {
   const result = await execa('git', ['worktree', 'remove', '--force', worktreeDir], { cwd: repoDir, reject: false });
   if ((result.exitCode ?? 0) !== 0) {
-    const stderr = result.stderr ?? '';
-    if (!stderr.includes('not a working tree')) {
-      throw new Error(`git worktree remove failed: ${stderr || result.stdout || 'unknown error'}`);
+    const stderr = result.stderr;
+    if (!stderr?.includes('not a working tree')) {
+      throw new Error(`git worktree remove failed: ${stderr || result.stdout}`);
     }
   }
 }
@@ -98,9 +98,9 @@ export async function changedFiles(dir: string, baseRef?: string): Promise<strin
   if (baseRef && baseRef !== 'HEAD') {
     const committed = await execa('git', ['diff', '--name-only', `${baseRef}...HEAD`], { cwd: dir, reject: false });
     if ((committed.exitCode ?? 0) !== 0) {
-      throw new Error(`git diff failed: ${committed.stderr || committed.stdout || 'unknown error'}`);
+      throw new Error(`git diff failed: ${committed.stderr || committed.stdout}`);
     }
-    for (const line of (committed.stdout ?? '').split(/\r?\n/).filter(Boolean)) files.add(line.trim());
+    for (const line of committed.stdout.split(/\r?\n/).filter(Boolean)) files.add(line.trim());
   }
   const status = await runGit(dir, ['status', '--porcelain']);
   for (const line of status.stdout.split(/\r?\n/).filter(Boolean)) {
@@ -132,14 +132,14 @@ export async function diffStats(dir: string, baseRef: string): Promise<DiffStats
     }
   };
   const committed = await execa('git', ['diff', '--numstat', `${baseRef}...HEAD`], { cwd: dir, reject: false });
-  if ((committed.exitCode ?? 0) !== 0) throw new Error(`git diff failed: ${committed.stderr || committed.stdout || 'unknown error'}`);
-  addNumstat(committed.stdout ?? '');
+  if ((committed.exitCode ?? 0) !== 0) throw new Error(`git diff failed: ${committed.stderr || committed.stdout}`);
+  addNumstat(committed.stdout);
   const working = await execa('git', ['diff', '--numstat', 'HEAD'], { cwd: dir, reject: false });
-  if ((working.exitCode ?? 0) !== 0) throw new Error(`git diff failed: ${working.stderr || working.stdout || 'unknown error'}`);
-  addNumstat(working.stdout ?? '');
+  if ((working.exitCode ?? 0) !== 0) throw new Error(`git diff failed: ${working.stderr || working.stdout}`);
+  addNumstat(working.stdout);
   const status = await execa('git', ['status', '--porcelain'], { cwd: dir, reject: false });
-  if ((status.exitCode ?? 0) !== 0) throw new Error(`git status failed: ${status.stderr || status.stdout || 'unknown error'}`);
-  for (const line of (status.stdout ?? '').split(/\r?\n/).filter(Boolean)) {
+  if ((status.exitCode ?? 0) !== 0) throw new Error(`git status failed: ${status.stderr || status.stdout}`);
+  for (const line of status.stdout.split(/\r?\n/).filter(Boolean)) {
     const renamed = line.slice(3).match(/^(.*) -> (.*)$/)?.[2] ?? line.slice(3).trim();
     if (!files.has(renamed)) files.set(renamed, { insertions: 0, deletions: 0 });
   }
@@ -161,6 +161,6 @@ export async function commitAll(dir: string, message: string): Promise<string | 
 export async function pushBranch(dir: string, branch: string, remote = 'origin'): Promise<void> {
   const result = await execa('git', ['push', '-u', remote, branch], { cwd: dir, reject: false });
   if ((result.exitCode ?? 0) !== 0) {
-    throw new Error(`git push failed: ${result.stderr || result.stdout || 'unknown error'}`);
+    throw new Error(`git push failed: ${result.stderr || result.stdout}`);
   }
 }

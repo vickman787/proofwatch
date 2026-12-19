@@ -7,7 +7,7 @@ import type { DiffStats } from '../tools/git.js';
 export interface TirionCallResult {
   ok: boolean;
   finalText: string;
-  costUsd: number;
+  costUsd?: number;
   error?: string;
 }
 

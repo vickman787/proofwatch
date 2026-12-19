@@ -125,6 +125,7 @@ export function resolveTirionSettings(config: ProofwatchConfig, env: NodeJS.Proc
 export async function runTirion(options: TirionRunOptions): Promise<TirionRunResult> {
   const timeoutMs = options.timeoutMs ?? 900_000;
   const timeoutSeconds = Math.ceil(timeoutMs / 1000);
+  const timedOutExitCode = 124;
   const args = [
     '--prompt',
     options.prompt,
@@ -148,12 +149,13 @@ export async function runTirion(options: TirionRunOptions): Promise<TirionRunRes
         cwd: spawnOptions.cwd,
         env: { ...process.env, ...options.env },
         reject: false,
-        timeout: spawnOptions.timeoutMs
+        timeout: spawnOptions.timeoutMs,
+        forceKillAfterTimeout: true
       });
-      return { stdout: result.stdout ?? '', stderr: result.stderr ?? '', exitCode: result.exitCode ?? 0 };
+      return { stdout: result.stdout, stderr: result.stderr, exitCode: result.exitCode ?? 0 };
     } catch (error: unknown) {
       if (typeof error === 'object' && error !== null && 'timedOut' in error && (error as { timedOut?: boolean }).timedOut) {
-        return { stdout: '', stderr: '', exitCode: 124 };
+        return { stdout: '', stderr: '', exitCode: timedOutExitCode };
       }
       const message = error instanceof Error ? error.message : 'tirion spawn failed';
       return { stdout: '', stderr: message, exitCode: 1 };
@@ -167,7 +169,7 @@ export async function runTirion(options: TirionRunOptions): Promise<TirionRunRes
       timeoutMs
     });
     const parsed = parseTirionResult(result.stdout, result.exitCode);
-    if (parsed.status === 'unparseable' && result.exitCode === 124) {
+    if (parsed.status === 'unparseable' && result.exitCode === timedOutExitCode) {
       parsed.status = 'timeout';
     }
     return parsed;

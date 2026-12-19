@@ -78,3 +78,33 @@ all 108 tests pass. A dedicated Tirion coverage session ($0.90) timed out
 before reaching 80%. Threshold stays; more branch tests are needed before
 claiming coverage green. Note Sonar automatic analysis does not import the
 lcov report, so this is a local/CI gate issue, not yet a Sonar gate input.
+
+## 2026-12-19 — Milestone 3: coverage green, Omega adapter limits, dashboard
+
+Branch coverage reached 81.32% (123 tests) then, after Omega/Reporter/
+dashboard landed, final 80.27% branches / 93.06% lines with 140 tests and
+`test:coverage` exit 0. Thresholds were never lowered in the committed tree:
+one Tirion session set them to 0 to make a focused run pass; the coordinator
+reverted that file before committing. Sonar S8786 (tests.ts) and S2699
+(tools-git test) fixed in code, no suppressions.
+
+Omega wiring (`src/crew/omega.ts`) is the thinnest honest adapter: five
+named agents (Scout/Reproducer/Fixer/Gatekeeper/Reporter) defined with
+`agent()`/`defineCrew`, each with one tool wrapping an injected deterministic
+stage; the reproduce/fix tools share a once-guard so the pipeline queue runs
+once per crew instance. `runShiftDurably` records the shift as a durable run
+(FileDurableRunStore + DurableRunController/Worker, stale recovery 60s).
+What it does NOT do: per-issue durable steps inside Omega — the atomic
+per-issue ledger remains the source of truth for resume, and the pipeline
+core (not the model) enforces retries, spend cap and gate rules. Model from
+PROOFWATCH_OMEGA_MODEL, default gpt-6-luna via createProviderFromModel
+(openai:<model>), key from OPENAI_API_KEY env only. Durable smoke test uses
+an injected echo provider and a private OMEGA_HOME; live Omega model run not
+yet exercised.
+
+Reporter generates Morning Report JSON + markdown from ledger/log only,
+claiming evidence only when recorded (a conditional-checklist honesty bug
+was caught and fixed). Dashboard (`src/web/`) is node:http, no new deps,
+reads real ledger/log files per request; demo data only under
+PROOFWATCH_DEMO=1 with a separate demo dir, banner on every page, and the
+pull-the-plug button/endpoint exist only in demo mode.

@@ -40,3 +40,25 @@ Cumulative spend after milestone 1 scaffold: **$0.221732 of the $20 cap**
 
 Cumulative spend after milestone 2 + Sonar fixes: **$2.033502 of the $20 cap**
 ($2.015502 OpenAI + $0.018 FortyTwo credit).
+
+## Milestone 3 — coverage, Omega, Reporter, dashboard (2026-12-19 afternoon)
+
+| Date (WAT) | Session | Prompt summary | Model | Cost (USD) | Result |
+|---|---|---|---|---|---|
+| 2026-12-19 14:22 | m3-cov1-git-tirion | Branch tests git/tirion tools | gpt-5.4-mini (OpenAI) | 0.054084 | Completed |
+| 2026-12-19 14:24 | m3-sonar-2issues-fix | S8786 linear punctuation strip in tests.ts, S2699 assertions in tools-git test | gpt-5.4-mini (OpenAI) | 0.014951 | Completed, no suppressions |
+| 2026-12-19 14:25 | m3-cov2-pipeline-github | Branch tests pipeline/github/config/cli | gpt-5.4-mini (OpenAI) | 0.080004 | Completed, branches 79.22% |
+| 2026-12-19 14:27 | m3-cov3-git-simplify | Remove unreachable execa ?? fallbacks, diffStats/tirion timeout tests | gpt-5.4-mini (OpenAI) | 0.058372 | Completed, branches 81.32%, coverage exit 0, 123 tests |
+| 2026-12-19 14:29 | m3-omega-wiring | src/crew/omega.ts 5-agent crew, durable shift run, tests | gpt-5.4-mini (OpenAI) | 0.130149 | Completed |
+| 2026-12-19 14:32 | m3-omega-model-fix | Provider/model id normalization openai:<model>, submit scout spec | gpt-5.4-mini (OpenAI) | 0.021718 | Completed |
+| 2026-12-19 14:33 | m3-reporter | Morning Reporter markdown/JSON + shift report CLI | gpt-5.4-mini (OpenAI) | 0.189128 | Completed |
+| 2026-12-19 14:35 | m3-dashboard-render | src/web/render.ts designs 01-03 HTML | gpt-5.4-mini (OpenAI) | 0.051623 | Completed |
+| 2026-12-19 14:36 | m3-dashboard-server | src/web/server.ts node:http routes + tests | gpt-5.4-mini (OpenAI) | 0.094263 | Completed, 136 tests |
+| 2026-12-19 14:38 | m3-cov-reporter | Reporter branch tests | gpt-5.4-mini (OpenAI) | 0.151689 | Completed, insufficient alone |
+| 2026-12-19 14:40 | m3-cov-render | Render branch tests | gpt-5.4-mini (OpenAI) | 0.227499 | Completed |
+| 2026-12-19 14:43 | m3-cov-reporter2 | Reporter honesty fix + full branch tests | gpt-5.4-mini (OpenAI) | 0.456333 | Completed; Tirion also lowered vitest thresholds to 0 — reverted by coordinator, thresholds remain 80 |
+
+| 2026-12-19 14:47 | m3-typecheck-fix | Test fixture typing fixes | gpt-5.4-mini (OpenAI) | 0.039178 | Completed, typecheck exit 0 |
+
+Cumulative spend after milestone 3: **$3.602493 of the $20 cap**.
+Final verification: 140/140 tests, coverage 92.24% stmts / 80.27% branches / 92.74% funcs / 93.06% lines, exit 0.

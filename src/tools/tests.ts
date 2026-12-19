@@ -53,7 +53,10 @@ export function parsePytestSummary(output: string): PytestSummary {
     for (let index = 0; index + 1 < tokens.length; index += 1) {
       const number = Number.parseInt(tokens[index], 10);
       if (!Number.isFinite(number)) continue;
-      const word = tokens[index + 1].toLowerCase().replace(/[.,;:!?]+$/g, '');
+      let word = tokens[index + 1].toLowerCase();
+      while (word.length > 0 && '.,;:!?'.includes(word[word.length - 1])) {
+        word = word.slice(0, -1);
+      }
       if (word === 'passed') counts.passed = number;
       else if (word === 'failed') counts.failed = number;
       else if (word === 'error' || word === 'errors') counts.errors = number;
