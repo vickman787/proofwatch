@@ -1,0 +1,114 @@
+import { execa } from 'execa';
+
+export interface PytestSummary {
+  passed: number;
+  failed: number;
+  errors: number;
+  skipped: number;
+}
+
+export interface PytestRunResult {
+  passed: boolean;
+  exitCode: number;
+  output: string;
+  summary: PytestSummary;
+  durationMs: number;
+  timedOut: boolean;
+}
+
+export type PytestExecFn = (
+  file: string,
+  args: string[],
+  options: { cwd: string; timeoutMs: number }
+) => Promise<{ stdout: string; stderr: string; exitCode: number; timedOut?: boolean }>;
+
+const DEFAULT_TIMEOUT_MS = 120000;
+const OUTPUT_LIMIT = 20000;
+
+function truncateOutput(output: string): string {
+  if (output.length <= OUTPUT_LIMIT) return output;
+  return output.slice(-OUTPUT_LIMIT);
+}
+
+function joinOutput(stdout: string, stderr: string): string {
+  const combined = `${stdout}${stdout && stderr ? '\n' : ''}${stderr}`;
+  return truncateOutput(combined);
+}
+
+function normalizeCount(value: string | undefined): number {
+  if (!value) return 0;
+  const parsed = Number.parseInt(value, 10);
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
+export function parsePytestSummary(output: string): PytestSummary {
+  if (/no tests ran/i.test(output)) {
+    return { passed: 0, failed: 0, errors: 0, skipped: 0 };
+  }
+
+  const summaryLine = output
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .reverse()
+    .find((line) => /\b(passed|failed|errors?|skipped)\b/i.test(line));
+
+  const source = summaryLine ?? output;
+  return {
+    passed: normalizeCount(source.match(/(\d+)\s+passed\b/i)?.[1]),
+    failed: normalizeCount(source.match(/(\d+)\s+failed\b/i)?.[1]),
+    errors: normalizeCount(source.match(/(\d+)\s+errors?\b/i)?.[1]),
+    skipped: normalizeCount(source.match(/(\d+)\s+skipped\b/i)?.[1])
+  };
+}
+
+async function defaultExecFn(
+  file: string,
+  args: string[],
+  options: { cwd: string; timeoutMs: number }
+): Promise<{ stdout: string; stderr: string; exitCode: number; timedOut?: boolean }> {
+  try {
+    const result = await execa(file, args, { cwd: options.cwd, reject: false, timeout: options.timeoutMs });
+    return {
+      stdout: result.stdout ?? '',
+      stderr: result.stderr ?? '',
+      exitCode: result.exitCode ?? 0,
+      timedOut: result.timedOut || undefined
+    };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    return { stdout: '', stderr: message, exitCode: 127 };
+  }
+}
+
+export async function runPytest(options: { cwd: string; testPath?: string; timeoutMs?: number; pythonBin?: string; execFn?: PytestExecFn }): Promise<PytestRunResult> {
+  const pythonBin = options.pythonBin ?? 'python3';
+  const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  const args = ['-m', 'pytest', '-q', '-p', 'no:cacheprovider'];
+  if (options.testPath) args.push(options.testPath);
+
+  const startedAt = Date.now();
+  const execFn = options.execFn ?? defaultExecFn;
+  const result = await execFn(pythonBin, args, { cwd: options.cwd, timeoutMs });
+  const durationMs = Date.now() - startedAt;
+  const output = joinOutput(result.stdout, result.stderr);
+  const summary = parsePytestSummary(output);
+  const timedOut = Boolean(result.timedOut);
+  const exitCode = result.exitCode;
+  return {
+    passed: exitCode === 0 && !timedOut,
+    exitCode,
+    output,
+    summary,
+    durationMs,
+    timedOut
+  };
+}
+
+export async function runSingleTest(options: { cwd: string; testPath: string; timeoutMs?: number; pythonBin?: string; execFn?: PytestExecFn }): Promise<PytestRunResult> {
+  return runPytest(options);
+}
+
+export function isCollectionError(result: PytestRunResult): boolean {
+  return (result.exitCode === 2 || result.summary.errors > 0) && /ERROR collecting|ModuleNotFoundError|ImportError|SyntaxError/i.test(result.output);
+}
