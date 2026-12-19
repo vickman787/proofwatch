@@ -33,7 +33,13 @@ Prerequisites:
 Steps:
 
 1. `npm install`
-2. `proofwatch shift start`
+2. `node scripts/mirror-issues.mjs` (dry-run; `--apply` with GITHUB_TOKEN mirrors Arrow bug issues into the fork)
+3. `proofwatch shift start --dry-run` to scout, then `proofwatch shift start` for a real shift
+4. `bash scripts/plug-test.sh` for kill/resume evidence
+
+Demo data: `demo/` contains clearly labelled sample ledgers, log and report
+(titles prefixed `[sample]`). With `PROOFWATCH_DEMO=1` the dashboard shows
+that sample shift with a demo banner on every page; it is not a real run.
 
 ## AI tools used
 

@@ -5,5 +5,8 @@ coverage/
 .omega/
 .proofwatch/
 logs/
+# demo fixtures ship a sample run log under demo/logs/
+!demo/logs/
+!demo/logs/**
 reports/
 *.tmp

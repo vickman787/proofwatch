@@ -1,0 +1,20 @@
+{
+  "issueNumber": 104,
+  "title": "[sample] Intermittent timeout when replaying a webhook payload",
+  "state": "not_reproducible",
+  "checkpoint": 5,
+  "attempts": { "repro": 1, "fix": 0, "gate": 0 },
+  "history": [
+    { "checkpoint": 1, "step": "triaged", "state": "triaged", "startedAt": "2026-12-19T21:32:50.000Z", "finishedAt": "2026-12-19T21:32:50.000Z", "attempt": 0 },
+    { "checkpoint": 2, "step": "repro_writing", "state": "repro_writing", "startedAt": "2026-12-19T21:33:19.000Z", "finishedAt": "2026-12-19T21:33:19.000Z", "attempt": 0 },
+    { "checkpoint": 3, "step": "repro_attempt", "state": "repro_writing", "startedAt": "2026-12-19T21:39:47.000Z", "finishedAt": "2026-12-19T21:39:47.000Z", "attempt": 1 },
+    { "checkpoint": 4, "step": "outputs_saved", "state": "repro_writing", "startedAt": "2026-12-19T21:40:12.000Z", "finishedAt": "2026-12-19T21:40:12.000Z", "attempt": 0, "detail": { "testPath": "tests/sample/issue-104.test.ts", "questionDraft": true } },
+    { "checkpoint": 5, "step": "not_reproducible", "state": "not_reproducible", "startedAt": "2026-12-19T21:40:38.000Z", "finishedAt": "2026-12-19T21:40:38.000Z", "attempt": 0, "detail": { "reason": "no failing reproduction" } }
+  ],
+  "outputs": {
+    "testPath": "tests/sample/issue-104.test.ts",
+    "questionDraft": "Sample draft for a maintainer:\n\nWe could not reproduce #104 against the fork at its current head: the sample webhook replay passed 20 consecutive runs with no timeout.\n\nCould you share the request payload and the timestamp of one failing replay, so we can pin the race?\n\n— Proofwatch (sample data; no maintainer was pinged)"
+  },
+  "createdAt": "2026-12-19T21:32:15.000Z",
+  "updatedAt": "2026-12-19T21:40:38.000Z"
+}

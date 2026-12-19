@@ -1,0 +1,22 @@
+{
+  "issueNumber": 105,
+  "title": "[sample] Scheduler skips the second issue of a night queue",
+  "state": "fix_writing",
+  "checkpoint": 7,
+  "attempts": { "repro": 1, "fix": 1, "gate": 0 },
+  "history": [
+    { "checkpoint": 1, "step": "triaged", "state": "triaged", "startedAt": "2026-12-19T21:40:36.000Z", "finishedAt": "2026-12-19T21:40:36.000Z", "attempt": 0 },
+    { "checkpoint": 2, "step": "repro_writing", "state": "repro_writing", "startedAt": "2026-12-19T21:41:05.000Z", "finishedAt": "2026-12-19T21:41:05.000Z", "attempt": 0 },
+    { "checkpoint": 3, "step": "repro_attempt", "state": "repro_writing", "startedAt": "2026-12-19T21:44:58.000Z", "finishedAt": "2026-12-19T21:44:58.000Z", "attempt": 1 },
+    { "checkpoint": 4, "step": "outputs_saved", "state": "repro_writing", "startedAt": "2026-12-19T21:45:20.000Z", "finishedAt": "2026-12-19T21:45:20.000Z", "attempt": 0, "detail": { "testPath": "tests/sample/issue-105.test.ts" } },
+    { "checkpoint": 5, "step": "repro_verified_failing", "state": "repro_verified_failing", "startedAt": "2026-12-19T21:45:26.000Z", "finishedAt": "2026-12-19T21:45:26.000Z", "attempt": 0 },
+    { "checkpoint": 6, "step": "fix_writing", "state": "fix_writing", "startedAt": "2026-12-19T21:46:02.000Z", "finishedAt": "2026-12-19T21:46:02.000Z", "attempt": 0 },
+    { "checkpoint": 7, "step": "fix_attempt", "state": "fix_writing", "startedAt": "2026-12-19T21:52:31.000Z", "finishedAt": "2026-12-19T21:52:31.000Z", "attempt": 1 }
+  ],
+  "outputs": {
+    "testPath": "tests/sample/issue-105.test.ts",
+    "failingOutput": "FAIL tests/sample/issue-105.test.ts > queue processes every ranked issue\nAssertionError: expected [ 101, 103, 104 ] to include 102\n  at tests/sample/issue-105.test.ts:27:19\n\nTest Files  1 failed (1)\n     Tests  1 failed (1)"
+  },
+  "createdAt": "2026-12-19T21:40:00.000Z",
+  "updatedAt": "2026-12-19T21:52:31.000Z"
+}

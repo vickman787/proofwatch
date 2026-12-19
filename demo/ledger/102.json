@@ -1,0 +1,36 @@
+{
+  "issueNumber": 102,
+  "title": "[sample] Export CSV omits the header after a project rename",
+  "state": "pr_ready",
+  "checkpoint": 12,
+  "attempts": { "repro": 1, "fix": 1, "gate": 1 },
+  "history": [
+    { "checkpoint": 1, "step": "triaged", "state": "triaged", "startedAt": "2026-12-19T21:23:10.000Z", "finishedAt": "2026-12-19T21:23:10.000Z", "attempt": 0 },
+    { "checkpoint": 2, "step": "repro_writing", "state": "repro_writing", "startedAt": "2026-12-19T21:23:44.000Z", "finishedAt": "2026-12-19T21:23:44.000Z", "attempt": 0 },
+    { "checkpoint": 3, "step": "repro_attempt", "state": "repro_writing", "startedAt": "2026-12-19T21:27:52.000Z", "finishedAt": "2026-12-19T21:27:52.000Z", "attempt": 1 },
+    { "checkpoint": 4, "step": "repro_verified_failing", "state": "repro_verified_failing", "startedAt": "2026-12-19T21:28:20.000Z", "finishedAt": "2026-12-19T21:28:20.000Z", "attempt": 0 },
+    { "checkpoint": 5, "step": "fix_writing", "state": "fix_writing", "startedAt": "2026-12-19T21:29:05.000Z", "finishedAt": "2026-12-19T21:29:05.000Z", "attempt": 0 },
+    { "checkpoint": 6, "step": "fix_attempt", "state": "fix_writing", "startedAt": "2026-12-19T21:34:31.000Z", "finishedAt": "2026-12-19T21:34:31.000Z", "attempt": 1 },
+    { "checkpoint": 7, "step": "fix_verified_green", "state": "fix_verified_green", "startedAt": "2026-12-19T21:34:59.000Z", "finishedAt": "2026-12-19T21:34:59.000Z", "attempt": 1 },
+    { "checkpoint": 8, "step": "gate_pending", "state": "gate_pending", "startedAt": "2026-12-19T21:35:24.000Z", "finishedAt": "2026-12-19T21:35:24.000Z", "attempt": 0 },
+    { "checkpoint": 9, "step": "gate_attempt", "state": "gate_pending", "startedAt": "2026-12-19T21:35:56.000Z", "finishedAt": "2026-12-19T21:35:56.000Z", "attempt": 1 },
+    { "checkpoint": 10, "step": "gate_passed", "state": "gate_passed", "startedAt": "2026-12-19T21:36:33.000Z", "finishedAt": "2026-12-19T21:36:33.000Z", "attempt": 0 },
+    { "checkpoint": 11, "step": "outputs_saved", "state": "gate_passed", "startedAt": "2026-12-19T21:37:02.000Z", "finishedAt": "2026-12-19T21:37:02.000Z", "attempt": 0, "detail": { "testPath": "tests/sample/issue-102.test.ts", "gateStatus": "OK", "branch": "proofwatch/issue-102-sample", "prNumber": 13 } },
+    { "checkpoint": 12, "step": "pr_ready", "state": "pr_ready", "startedAt": "2026-12-19T21:37:29.000Z", "finishedAt": "2026-12-19T21:37:29.000Z", "attempt": 0 }
+  ],
+  "outputs": {
+    "testPath": "tests/sample/issue-102.test.ts",
+    "failingOutput": "FAIL tests/sample/issue-102.test.ts > csv export keeps the header after a rename\nAssertionError: expected '' to contain 'id,name'\n  at tests/sample/issue-102.test.ts:22:31\n\nTest Files  1 failed (1)\n     Tests  1 failed (1)",
+    "passingOutput": "PASS tests/sample/issue-102.test.ts > csv export keeps the header after a rename\n\nTest Files  1 passed (1)\n     Tests  1 passed (1)",
+    "diffHash": "sample-diff-102",
+    "branch": "proofwatch/issue-102-sample",
+    "prNumber": 13,
+    "prUrl": "https://example.invalid/pull/13",
+    "gateStatus": "OK",
+    "insertions": 9,
+    "deletions": 4,
+    "filesChanged": 1
+  },
+  "createdAt": "2026-12-19T21:22:40.000Z",
+  "updatedAt": "2026-12-19T21:37:29.000Z"
+}

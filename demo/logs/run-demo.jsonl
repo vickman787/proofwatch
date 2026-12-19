@@ -1,0 +1,13 @@
+{"ts":"2026-12-19T21:03:12.000Z","actor":"proofwatch","event":"shift_start","detail":{"shift":"sample-2026-12-19","issuesRanked":5,"spendCapUsd":20}}
+{"ts":"2026-12-19T21:04:11.000Z","actor":"proofwatch","issue":101,"event":"issue_queued","cp":0}
+{"ts":"2026-12-19T21:04:41.000Z","actor":"omega","issue":101,"event":"triaged","cp":1}
+{"ts":"2026-12-19T21:10:05.000Z","actor":"tests","issue":101,"event":"repro_verified_failing","cp":4,"detail":{"testPath":"tests/sample/issue-101.test.ts","exitCode":1}}
+{"ts":"2026-12-19T21:19:30.000Z","actor":"github","issue":101,"event":"pull_request_opened","cp":12,"detail":{"prNumber":12,"prUrl":"https://example.invalid/pull/12","draft":true}}
+{"ts":"2026-12-19T21:20:38.000Z","actor":"proofwatch","event":"worker_stopped","detail":{"reason":"process killed (sample plug test)","issue":101,"checkpoint":12}}
+{"ts":"2026-12-19T21:22:05.000Z","actor":"proofwatch","event":"shift_resume","detail":{"resumes":1,"crashes":1,"skippedTerminal":[101],"resumedQueue":[102,103,104,105]}}
+{"ts":"2026-12-19T21:23:10.000Z","actor":"omega","issue":102,"event":"triaged","cp":1}
+{"ts":"2026-12-19T21:36:33.000Z","actor":"sonar","issue":102,"event":"gate_passed","cp":10,"detail":{"gateStatus":"OK","newIssues":0}}
+{"ts":"2026-12-19T21:39:02.000Z","actor":"proofwatch","issue":103,"event":"needs_human","cp":8,"detail":{"reason":"api_change: sample — would change public API"}}
+{"ts":"2026-12-19T21:40:38.000Z","actor":"omega","issue":104,"event":"not_reproducible","cp":5,"detail":{"attempts":1,"questionDraft":true}}
+{"ts":"2026-12-19T21:45:26.000Z","actor":"tests","issue":105,"event":"repro_verified_failing","cp":5,"detail":{"testPath":"tests/sample/issue-105.test.ts","exitCode":1}}
+{"ts":"2026-12-19T21:52:31.000Z","actor":"tirion","issue":105,"event":"fix_attempt","cp":7,"detail":{"attempt":1,"branch":"proofwatch/issue-105-sample"}}

@@ -108,3 +108,52 @@ was caught and fixed). Dashboard (`src/web/`) is node:http, no new deps,
 reads real ledger/log files per request; demo data only under
 PROOFWATCH_DEMO=1 with a separate demo dir, banner on every page, and the
 pull-the-plug button/endpoint exist only in demo mode.
+
+## 2026-12-19 — Milestone 4: shift start, plug-test, mirroring, demo, recheck; provider switch
+
+`shift start` is wired end to end: config -> GithubFork (GITHUB_TOKEN),
+SonarClient (SONAR_TOKEN), Tirion tool (provider/model from config/env),
+git worktrees under `.proofwatch/worktrees/issue-<n>`, target clone at
+PROOFWATCH_TARGET_DIR or `.proofwatch/target` (public clone, no token in
+URL; branch push relies on the operator's git credential setup), pytest
+runner (PYTHON_BIN), atomic ledger/log, `.proofwatch/shift.json`
+(start/end/spend/crashes/resumes), Omega `runShiftDurably`, Morning Report
+file in `reports/` plus a report issue on the fork. Flags: `--max-issues`,
+`--dry-run` (scout+rank only, no Tirion, no report issue), `--issue <n>`,
+`--recheck-minutes <n>`. Missing-token errors name env vars only.
+A CLI bug where parsed flags were not forwarded to runShiftStart (dry-run
+would have executed) was caught by the recheck session and fixed with a
+regression test.
+
+`shift plug-test` (scripts/plug-test.sh) spawns a deterministic fixture
+shift child, SIGKILLs it mid-run at a ledger checkpoint, respawns it, and
+verifies ledger pr_ready, exactly one PR creation, resumes>=1, parseable
+JSONL log; prints PASS/FAIL evidence. Fixture PR/report stores are local
+files; no network.
+
+scripts/mirror-issues.mjs mirrors open `bug` issues from arrow-py/arrow
+(public read) into vickman787/arrow only: hard-coded fork guard checked
+before every POST, idempotent via `<!-- proofwatch-mirror: <url> -->`
+marker, labels bug+proofwatch-mirror, dry-run default, `--apply` needs
+GITHUB_TOKEN. Upstream is never written.
+
+Demo fixtures in `demo/` are sample data only (titles prefixed `[sample]`,
+example.invalid links); dashboard demo mode (PROOFWATCH_DEMO=1) defaults
+to `demo/` and banners every page. Second chore shipped: regression
+re-check re-runs pr_ready branch suites every N minutes after the queue
+empties until report time (fake-clock tested).
+
+CI fix: pytest integration test hardcoded /tmp/pw-venv/bin/python; in CI
+the missing binary made execa resolve exitCode undefined and the runner's
+`?? 0` reported a failing test as passed. Runner now maps missing exit
+code to 127 and the test uses PYTHON_BIN (CI: python + pip pytest), so
+the integration test really runs in CI.
+
+Provider switch 2026-12-19 ~15:02 WAT: user's OpenAI balance running low,
+so remaining Tirion build sessions moved to FortyTwo DeepSeek V4.1 Flash
+(fortytwo-credit in spend ledger; several sessions report no pricing, so
+costs are token-estimated or noted unknown). One OpenAI plug-test session
+already in flight finished ($0.41881). Omega crew model still defaults to
+OpenAI gpt-6-luna via createProviderFromModel; no proven FortyTwo custom
+base-URL provider spec yet, so live Omega model calls remain an OpenAI
+cost to keep minimal until proven otherwise.

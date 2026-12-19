@@ -62,3 +62,23 @@ Cumulative spend after milestone 2 + Sonar fixes: **$2.033502 of the $20 cap**
 
 Cumulative spend after milestone 3: **$3.602493 of the $20 cap**.
 Final verification: 140/140 tests, coverage 92.24% stmts / 80.27% branches / 92.74% funcs / 93.06% lines, exit 0.
+
+## Milestone 4 — shift start, plug-test, mirror, demo, recheck (2026-12-19 afternoon)
+
+| Date (WAT) | Session | Prompt summary | Model | Cost (USD) | Result |
+|---|---|---|---|---|---|
+| 15:00 | m4-shift-start | src/shift/start.ts wiring + CLI flags | gpt-5.4-mini (OpenAI) | 0.123125 | Partial: no tests, processQueue stubbed |
+| 15:02 | m4-shift-start-fix | Real CrewDeps, once-guards, tests/shift-start.test.ts | gpt-5.4-mini (OpenAI) | 0.108730 | Completed, 18 tests |
+| 15:03 | m4-plug-test | Fixture kill/resume plug-test + script | gpt-5.4-mini (OpenAI) | 0.418810 | Incomplete at timeout; committed itself 35b0386 incl. canonical ci.yml; plug tests failing. Last OpenAI session (provider switch) |
+| 15:11 | m4-plug-ci-fix | Fixture body >=40 chars; pytest spawn-failure exit 127; PYTHON_BIN test | DeepSeek V4.1 Flash (FortyTwo) | 0.071439 est. | Completed; permission ask ended session after edits |
+| 15:16 | m4-plug-resume-fix | Spawn resume child in runPlugTest | DeepSeek V4.1 Flash (FortyTwo) | 0.152451 est. | Completed, PLUG TEST PASS verified |
+| 15:22 | m4-mirror-issues | scripts/mirror-issues.mjs + tests | DeepSeek V4.1 Flash (FortyTwo) | unknown (no pricing reported) | Completed, 5 tests |
+| 15:24 | m4-demo-fixtures | demo/ sample ledgers/log/report, demoDir default | DeepSeek V4.1 Flash (FortyTwo) | unknown | Completed, 9 tests |
+| 15:29 | m4-regression-recheck | src/crew/recheck.ts + wiring; found CLI flag bug | DeepSeek V4.1 Flash (FortyTwo) | unknown | Completed |
+| 15:35 | m4-cli-flag-passthrough | Forward dryRun/maxIssues/issue + regression test | DeepSeek V4.1 Flash (FortyTwo) | unknown | Completed, negative-checked |
+
+Cumulative recorded spend after milestone 4: **$4.477048 of the $20 cap**
+(FortyTwo sessions without reported pricing are undercounted; token-based
+estimates used where token counts were visible).
+Final verification: 177/177 tests, typecheck clean, coverage
+90.77% stmts / 81% branches / 88.03% funcs / 91.86% lines, thresholds hold.
