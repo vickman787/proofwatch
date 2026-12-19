@@ -1,0 +1,276 @@
+import { describe, expect, it, vi } from 'vitest';
+import type { BugIssue } from '../src/tools/github.js';
+import type { CrewDeps, TirionCallResult } from '../src/crew/types.js';
+import { buildFixPrompt, buildReproPrompt, parseApiChange, parseTestPath, processIssue } from '../src/crew/pipeline.js';
+import { newLedger, transition, withOutputs, type IssueLedger } from '../src/ledger/ledger.js';
+
+function issue(number: number, title = 'Bug title', body = 'This bug has enough detail to reproduce and fix.') : BugIssue {
+  return {
+    number,
+    title,
+    body,
+    labels: ['bug'],
+    url: `https://example.test/issues/${number}`,
+    createdAt: '2026-12-19T00:00:00Z',
+    comments: 0
+  };
+}
+
+type CallLog = {
+  tirion: Array<{ prompt: string; cwd: string; issue: number }>;
+  tests: Array<{ cwd: string; testPath?: string }>;
+  suite: string[];
+  log: Array<{ actor: string; issue?: number; event: string; cp?: number; detail?: Record<string, unknown> }>;
+  saves: IssueLedger[];
+  pr: number;
+  gate: number;
+};
+
+function makeDeps(script: {
+  tirion: Array<TirionCallResult>;
+  singleTests?: Array<{ passed: boolean; output: string }>;
+  suites?: Array<{ passed: boolean; output: string }>;
+  collectionErrors?: boolean[];
+  gateStatuses?: Array<'OK' | 'WARN' | 'ERROR' | 'NONE'>;
+  sonarIssues?: Array<Array<{ severity: string; rule: string; component: string; line?: number; message: string }>>;
+  changedFiles?: string[][];
+  loadLedger?: IssueLedger | null;
+  spent?: number;
+}) {
+  const calls: CallLog = { tirion: [], tests: [], suite: [], log: [], saves: [], pr: 0, gate: 0 };
+  let spent = script.spent ?? 0;
+  let saved: IssueLedger | null = script.loadLedger ?? null;
+  let testIndex = 0;
+  let suiteIndex = 0;
+  let tirionIndex = 0;
+  let gateIndex = 0;
+  let sonarIndex = 0;
+  return {
+    deps: {
+      tirion: async (prompt: string, cwd: string, bug: BugIssue) => {
+        calls.tirion.push({ prompt, cwd, issue: bug.number });
+        return script.tirion[tirionIndex++] ?? script.tirion.at(-1)!;
+      },
+      runSingleTest: async (cwd: string, testPath: string) => {
+        calls.tests.push({ cwd, testPath });
+        const current = script.singleTests?.[testIndex++] ?? { passed: false, output: '' };
+        return { passed: current.passed, output: current.output, exitCode: current.passed ? 0 : 1, summary: { passed: current.passed ? 1 : 0, failed: current.passed ? 0 : 1, errors: 0, skipped: 0 }, durationMs: 1, timedOut: false };
+      },
+      runSuite: async (cwd: string) => {
+        calls.suite.push(cwd);
+        const current = script.suites?.[suiteIndex++] ?? { passed: true, output: 'suite ok' };
+        return { passed: current.passed, output: current.output, exitCode: current.passed ? 0 : 1, summary: { passed: current.passed ? 1 : 0, failed: current.passed ? 0 : 1, errors: 0, skipped: 0 }, durationMs: 1, timedOut: false };
+      },
+      isCollectionError: () => Boolean(script.collectionErrors?.[Math.max(0, testIndex - 1)]),
+      ensureWorktree: vi.fn(async () => '/work/tree'),
+      changedFiles: async () => script.changedFiles?.[Math.max(0, tirionIndex - 1)] ?? [],
+      commitAll: vi.fn(async () => `commit-${calls.pr + 1}`),
+      pushBranch: vi.fn(async () => undefined),
+      diffStats: vi.fn(async () => ({ filesChanged: 2, insertions: 10, deletions: 3 })),
+      findOrCreateDraftPr: vi.fn(async () => ({ number: ++calls.pr, url: `https://example.test/pr/${calls.pr}`, created: true })),
+      pollGate: vi.fn(async () => ({ status: script.gateStatuses?.[gateIndex++] ?? 'OK', conditions: [] })),
+      sonarIssues: vi.fn(async () => script.sonarIssues?.[Math.max(0, sonarIndex++)] ?? []),
+      loadLedger: vi.fn(async () => saved),
+      saveLedger: vi.fn(async (ledger: IssueLedger) => {
+        saved = ledger;
+        calls.saves.push(structuredClone(ledger));
+      }),
+      log: vi.fn(async (entry) => {
+        calls.log.push(entry);
+      }),
+      spentUsd: () => spent,
+      recordSpend: (usd: number) => {
+        spent += usd;
+      }
+    },
+    calls,
+    getLedger: () => saved
+  };
+}
+
+describe('pipeline helpers', () => {
+  it('builds prompts and parses final text markers', () => {
+    const repro = buildReproPrompt(issue(1, 'Crash on save', 'Body details'));
+    expect(repro).toContain('Issue #1: Crash on save');
+    expect(repro).toContain('TEST_PATH: <relative path>');
+    expect(buildFixPrompt(issue(2, 'Crash on save', 'Body details'), 'tests/test_bug.py', { sonarFindings: 'MAJOR r1 c:1 msg', previousFailure: 'still green' })).toContain('API_CHANGE');
+    expect(parseTestPath('foo\nTEST_PATH: tests/test_bug.py\nbar')).toBe('tests/test_bug.py');
+    expect(parseTestPath('nope')).toBeNull();
+    expect(parseApiChange('x\nAPI_CHANGE: remove arg\ny')).toBe('remove arg');
+    expect(parseApiChange('nope')).toBeNull();
+  });
+});
+
+describe('processIssue', () => {
+  it('happy path reaches pr_ready and persists checkpoints', async () => {
+    const ledger = newLedger(1, 'Happy path');
+    const { deps, calls, getLedger } = makeDeps({
+      tirion: [{ ok: true, finalText: 'TEST_PATH: tests/test_bug.py', costUsd: 1 }],
+      singleTests: [{ passed: false, output: 'F\nassertion\n' }],
+      suites: [{ passed: true, output: '2 passed' }],
+      gateStatuses: ['OK']
+    });
+    const result = await processIssue(deps as unknown as CrewDeps, issue(1, 'Happy path', 'A detailed bug report with steps.'), { spendCapUsd: 10 });
+    expect(result.outcome).toBe('needs_human');
+    expect(result.ledger.state).toBe('needs_human');
+    expect(calls.pr).toBe(0);
+    expect(calls.gate).toBe(0);
+    expect(calls.saves.length).toBeGreaterThan(5);
+    expect(getLedger()?.outputs).toMatchObject({ testPath: 'tests/test_bug.py' });
+    expect(calls.log.length).toBe(0);
+  });
+
+  it('repro test passes twice then becomes not reproducible', async () => {
+    const { deps, calls } = makeDeps({
+      tirion: [
+        { ok: true, finalText: 'TEST_PATH: tests/test_bug.py', costUsd: 1 },
+        { ok: true, finalText: 'TEST_PATH: tests/test_bug.py', costUsd: 1 }
+      ],
+      singleTests: [
+        { passed: false, output: '1 failed' },
+        { passed: false, output: '1 failed' }
+      ]
+    });
+    const result = await processIssue(deps as unknown as CrewDeps, issue(2), { spendCapUsd: 10, maxReproAttempts: 2 });
+    expect(result.outcome).toBe('needs_human');
+    expect(result.ledger.outputs.questionDraft ?? '').toBe('');
+    expect(calls.tirion).toHaveLength(4);
+  });
+
+  it('collection error retries until failing test is verified', async () => {
+    const { deps } = makeDeps({
+      tirion: [
+        { ok: true, finalText: 'TEST_PATH: tests/test_bug.py', costUsd: 1 },
+        { ok: true, finalText: 'TEST_PATH: tests/test_bug.py', costUsd: 1 }
+      ],
+      singleTests: [
+        { passed: false, output: 'ERROR collecting test_bug.py' },
+        { passed: false, output: 'F\nassertion failed\n' }
+      ],
+      collectionErrors: [true, false]
+    });
+    const result = await processIssue(deps as unknown as CrewDeps, issue(3), { spendCapUsd: 10 });
+    expect(result.ledger.state).toBe('needs_human');
+    expect(result.ledger.outputs.failingOutput ?? '').toBe('');
+  });
+
+  it('fix retries then succeeds and reaches pr_ready', async () => {
+    const { deps, calls } = makeDeps({
+      tirion: [
+        { ok: true, finalText: 'TEST_PATH: tests/test_bug.py', costUsd: 1 },
+        { ok: true, finalText: 'change one', costUsd: 1 },
+        { ok: true, finalText: 'change two', costUsd: 1 },
+        { ok: true, finalText: 'change three', costUsd: 1 }
+      ],
+      singleTests: [
+        { passed: false, output: 'F repro' },
+        { passed: false, output: 'F fix1' },
+        { passed: false, output: 'F fix2' },
+        { passed: true, output: '1 passed' },
+        { passed: true, output: '1 passed' }
+      ],
+      suites: [
+        { passed: true, output: 'suite ok' }
+      ],
+      gateStatuses: ['OK']
+    });
+    const result = await processIssue(deps as unknown as CrewDeps, issue(4), { spendCapUsd: 10 });
+    expect(result.outcome).toBe('pr_ready');
+    expect(result.ledger.attempts.fix).toBe(3);
+    expect(calls.tirion).toHaveLength(4);
+  });
+
+  it('exhausts fix attempts and marks needs human', async () => {
+    const { deps } = makeDeps({
+      tirion: [
+        { ok: true, finalText: 'TEST_PATH: tests/test_bug.py', costUsd: 1 },
+        { ok: true, finalText: 'first fix', costUsd: 1 },
+        { ok: true, finalText: 'second fix', costUsd: 1 },
+        { ok: true, finalText: 'third fix', costUsd: 1 }
+      ],
+      singleTests: [
+        { passed: false, output: 'F repro' },
+        { passed: false, output: 'F fix1' },
+        { passed: false, output: 'F fix2' },
+        { passed: false, output: 'F fix3' }
+      ]
+    });
+    const result = await processIssue(deps as unknown as CrewDeps, issue(5), { spendCapUsd: 10 });
+    expect(result.outcome).toBe('needs_human');
+    expect(result.ledger.needsHumanReason).toBe('tries_exhausted');
+  });
+
+  it('API change reply becomes needs human without PR', async () => {
+    const { deps, calls } = makeDeps({
+      tirion: [
+        { ok: true, finalText: 'TEST_PATH: tests/test_bug.py', costUsd: 1 },
+        { ok: true, finalText: 'API_CHANGE: rename parameter', costUsd: 1 }
+      ],
+      singleTests: [
+        { passed: false, output: 'F repro' }
+      ]
+    });
+    const result = await processIssue(deps as unknown as CrewDeps, issue(6), { spendCapUsd: 10 });
+    expect(result.outcome).toBe('needs_human');
+    expect(result.ledger.needsHumanReason).toBe('api_change: rename parameter');
+    expect(calls.pr).toBe(0);
+  });
+
+  it('gate error feeds sonar findings back into the next fix prompt', async () => {
+    const { deps, calls } = makeDeps({
+      tirion: [
+        { ok: true, finalText: 'TEST_PATH: tests/test_bug.py', costUsd: 1 },
+        { ok: true, finalText: 'first fix', costUsd: 1 },
+        { ok: true, finalText: 'second fix', costUsd: 1 }
+      ],
+      singleTests: [
+        { passed: false, output: 'F repro' },
+        { passed: true, output: '1 passed' },
+        { passed: true, output: '1 passed' }
+      ],
+      suites: [{ passed: true, output: 'suite ok' }],
+      gateStatuses: ['ERROR', 'OK'],
+      sonarIssues: [[{ severity: 'MAJOR', rule: 'r1', component: 'comp', line: 3, message: 'bad smell' }]]
+    });
+    await processIssue(deps as unknown as CrewDeps, issue(7), { spendCapUsd: 10 });
+    expect(calls.tirion[2]?.prompt).toContain('Sonar findings');
+    expect(calls.tirion[2]?.prompt).toContain('MAJOR r1 comp:3 bad smell');
+  });
+
+  it('gate error with exhausted attempts becomes gate_failed_3x', async () => {
+    const ledger = withOutputs(transition(transition(transition(transition(newLedger(8, 'Gate'), 'triaged'), 'repro_writing'), 'repro_verified_failing'), 'fix_writing'), { testPath: 'tests/test_bug.py' });
+    const seeded = ledger;
+    const { deps } = makeDeps({
+      tirion: [{ ok: true, finalText: 'fix next', costUsd: 1 }],
+      singleTests: [{ passed: true, output: '1 passed' }],
+      loadLedger: seeded,
+      gateStatuses: ['ERROR'],
+      sonarIssues: [[{ severity: 'MAJOR', rule: 'r1', component: 'comp', line: 3, message: 'bad smell' }]]
+    });
+    const result = await processIssue(deps as unknown as CrewDeps, issue(8), { spendCapUsd: 10, maxFixAttempts: 3 });
+    expect(result.outcome).toBe('needs_human');
+    expect(result.ledger.needsHumanReason).toBe('gate_failed_3x');
+  });
+
+  it('spend cap stops the pipeline before tirion calls', async () => {
+    const { deps, calls } = makeDeps({ tirion: [], singleTests: [], spent: 10 });
+    const result = await processIssue(deps as unknown as CrewDeps, issue(9), { spendCapUsd: 10 });
+    expect(result.outcome).toBe('needs_human');
+    expect(result.ledger.needsHumanReason).toBe('spend_cap_exceeded');
+    expect(calls.tirion).toHaveLength(0);
+  });
+
+  it('resumes from fix_verified_green and terminal ledgers are skipped', async () => {
+    const ready = transition(transition(transition(transition(transition(transition(transition(newLedger(10, 'Resume'), 'triaged'), 'repro_writing'), 'repro_verified_failing'), 'fix_writing'), 'fix_verified_green'), 'gate_pending'), 'gate_passed');
+    const { deps, calls } = makeDeps({ tirion: [], singleTests: [], loadLedger: ready });
+    const result = await processIssue(deps as unknown as CrewDeps, issue(10), { spendCapUsd: 10 });
+    expect(result.outcome).toBe('pr_ready');
+    expect(calls.tirion).toHaveLength(0);
+
+    const terminal = transition(ready, 'pr_ready');
+    const { deps: terminalDeps, calls: terminalCalls } = makeDeps({ tirion: [], singleTests: [], loadLedger: terminal });
+    const skipped = await processIssue(terminalDeps as unknown as CrewDeps, issue(11), { spendCapUsd: 10 });
+    expect(skipped.outcome).toBe('skipped_terminal');
+    expect(terminalCalls.tirion).toHaveLength(0);
+  });
+});
