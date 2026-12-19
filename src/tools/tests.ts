@@ -20,7 +20,7 @@ export type PytestExecFn = (
   file: string,
   args: string[],
   options: { cwd: string; timeoutMs: number }
-) => Promise<{ stdout: string; stderr: string; exitCode: number; timedOut?: boolean }>;
+) => Promise<{ stdout: string; stderr: string; exitCode?: number; timedOut?: boolean }>;
 
 const DEFAULT_TIMEOUT_MS = 120000;
 const OUTPUT_LIMIT = 20000;
@@ -76,7 +76,7 @@ async function defaultExecFn(
     return {
       stdout: result.stdout ?? '',
       stderr: result.stderr ?? '',
-      exitCode: result.exitCode ?? 0,
+      exitCode: result.exitCode ?? 127,
       timedOut: result.timedOut || undefined
     };
   } catch (error) {
@@ -98,7 +98,7 @@ export async function runPytest(options: { cwd: string; testPath?: string; timeo
   const output = joinOutput(result.stdout, result.stderr);
   const summary = parsePytestSummary(output);
   const timedOut = Boolean(result.timedOut);
-  const exitCode = result.exitCode;
+  const exitCode = typeof result.exitCode === 'number' ? result.exitCode : 127;
   return {
     passed: exitCode === 0 && !timedOut,
     exitCode,

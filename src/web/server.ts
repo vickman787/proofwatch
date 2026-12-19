@@ -32,7 +32,7 @@ async function readNewestRunLog(dir: string): Promise<LogEntry[]> {
 }
 
 export async function loadDashboardData(options: DashboardOptions): Promise<DashboardData> {
-  const demoRoot = options.demo ? (options.demoDir ?? 'demo-data') : undefined;
+  const demoRoot = options.demo ? (options.demoDir ?? 'demo') : undefined;
   const ledgerDir = demoRoot ? join(demoRoot, 'ledger') : options.ledgerDir;
   const logDir = demoRoot ? join(demoRoot, 'logs') : options.logDir;
   const [ledgers, log] = await Promise.all([listLedgers(ledgerDir), readNewestRunLog(logDir)]);

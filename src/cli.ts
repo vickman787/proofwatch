@@ -4,19 +4,23 @@ import { join } from 'node:path';
 import { buildMorningReport, renderMorningReportMarkdown } from './crew/reporter.js';
 import { ISSUE_STATES, listLedgers, resumePlan } from './ledger/ledger.js';
 import { RunLog } from './ledger/log.js';
+import { nextReportTimeMs, parseStartArgs, runShiftStart, type ShiftRuntimeDeps } from './shift/start.js';
+import { runPlugTest, runFixtureShift } from './shift/plugTest.js';
 
 export interface CliIo {
   out: (line: string) => void;
   err: (line: string) => void;
 }
 
-export const USAGE = `proofwatch shift start|resume|status|report|plug-test
+export const USAGE = `proofwatch shift start [--dry-run] [--max-issues <n>] [--issue <n>] [--recheck-minutes <n>]
+proofwatch shift resume|status|report|plug-test
 proofwatch --help
 
 Spend cap is configured in proofwatch.config.json.
-start/report/plug-test are scaffolded for later milestones.`;
+plug-test runs the fixture kill/resume evidence check.
+--recheck-minutes: after queue empties, re-run ready branch suites every n minutes until report time.`;
 
-export async function runCli(argv: string[], io: CliIo, configPath = 'proofwatch.config.json'): Promise<number> {
+export async function runCli(argv: string[], io: CliIo, configPath = 'proofwatch.config.json', options?: { startDeps?: Partial<ShiftRuntimeDeps>; env?: NodeJS.ProcessEnv }): Promise<number> {
   if (argv.length === 0 || argv[0] === '--help' || argv[0] === 'help') {
     io.out(USAGE);
     return 0;
@@ -29,9 +33,45 @@ export async function runCli(argv: string[], io: CliIo, configPath = 'proofwatch
   }
 
   const cmd = argv[1];
-  if (cmd === 'start' || cmd === 'plug-test') {
-    io.out(`proofwatch shift ${cmd}: not implemented yet (milestone 1 scaffold)`);
-    return 0;
+  if (cmd === 'plug-test') {
+    const result = await runPlugTest({ out: io.out });
+    return result.pass ? 0 : 1;
+  }
+  if (cmd === 'plug-fixture') {
+    try {
+      const rootIndex = argv.indexOf('--root');
+      const rootDir = rootIndex >= 0 ? argv[rootIndex + 1] : undefined;
+      if (!rootDir) throw new Error('Missing value for --root');
+      await runFixtureShift(rootDir, io.out);
+      return 0;
+    } catch (error) {
+      io.err(error instanceof Error ? error.message : String(error));
+      return 1;
+    }
+  }
+  if (cmd === 'start') {
+    let startArgs;
+    try { startArgs = parseStartArgs(argv.slice(2)); } catch (error) { io.err(error instanceof Error ? error.message : String(error)); return 2; }
+    try {
+      const config = await loadConfig(configPath);
+      const startedAt = new Date();
+      await runShiftStart({
+        config,
+        env: options?.env,
+        out: io.out,
+        deps: options?.startDeps,
+        now: () => new Date(),
+        dryRun: startArgs.dryRun,
+        maxIssues: startArgs.maxIssues,
+        issue: startArgs.issue,
+        recheckIntervalMs: startArgs.recheckIntervalMs,
+        recheckUntilMs: startArgs.recheckIntervalMs ? nextReportTimeMs(config.reportBy, startedAt) : undefined
+      });
+      return 0;
+    } catch (error) {
+      io.err(error instanceof Error ? error.message : String(error));
+      return 1;
+    }
   }
 
   if (cmd !== 'status' && cmd !== 'resume' && cmd !== 'report') {

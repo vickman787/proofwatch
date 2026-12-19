@@ -1,10 +1,10 @@
 {
-  "forkRepo": "REPLACE_ME/proofwatch-target",
+  "forkRepo": "vickman787/arrow",
   "issueLabel": "bug",
   "maxIssuesPerNight": 15,
   "spendCapUsd": 20,
   "reportBy": "06:00",
-  "sonarProjectKey": "REPLACE_ME_target",
+  "sonarProjectKey": "vickman787_arrow",
   "model": "openai:gpt-5.4-mini",
   "tirionModel": "gpt-5.4-mini",
   "ledgerDir": ".proofwatch/ledger",

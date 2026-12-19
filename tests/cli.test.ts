@@ -1,7 +1,7 @@
 import { mkdir, mkdtemp, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { runCli } from '../src/cli.js';
 import { newLedger, saveLedger, transition, withOutputs } from '../src/ledger/ledger.js';
 
@@ -35,7 +35,15 @@ describe('runCli', () => {
     const sink = makeIo();
     const code = await runCli(['--help'], sink.io);
     expect(code).toBe(0);
-    expect(sink.out.join('\n')).toContain('shift start|resume|status|report|plug-test');
+    expect(sink.out.join('\n')).toContain('proofwatch shift start [--dry-run] [--max-issues <n>] [--issue <n>]');
+  });
+
+  it('documents --recheck-minutes in usage', async () => {
+    const sink = makeIo();
+    const code = await runCli(['--help'], sink.io);
+    expect(code).toBe(0);
+    expect(sink.out.join('\n')).toContain('[--recheck-minutes <n>]');
+    expect(sink.out.join('\n')).toContain('after queue empties, re-run ready branch suites every n minutes until report time');
   });
 
   it('rejects unknown commands', async () => {
@@ -136,10 +144,42 @@ describe('runCli', () => {
     expect(output).not.toContain('emoji');
   });
 
-  it('prints honest stubs', async () => {
+  it('forwards --dry-run and --max-issues so the pipeline never runs', async () => {
+    const { configPath } = await tempSetup();
+    const issue = {
+      number: 1,
+      title: 'bug one',
+      body: 'This bug reproduces with a detailed explanation and steps to reproduce.',
+      labels: ['bug'],
+      url: 'https://example.test/issues/1',
+      createdAt: '2026-12-19T00:00:00.000Z',
+      comments: 1
+    };
+    const github = { listBugIssues: vi.fn().mockResolvedValue([issue, { ...issue, number: 2, title: 'bug two' }]), findOrCreateDraftPr: vi.fn(), createReportIssue: vi.fn() };
+    const processIssue = vi.fn();
+    const runDurably = vi.fn(async (stages: any) => { await stages.scout(); await stages.processQueue(); await stages.gateSummary(); return stages.report(); });
+
     const sink = makeIo();
-    expect(await runCli(['shift', 'start'], sink.io)).toBe(0);
-    expect(await runCli(['shift', 'plug-test'], sink.io)).toBe(0);
-    expect(sink.out.filter((line) => line.includes('not implemented yet (milestone 1 scaffold)'))).toHaveLength(2);
+    const code = await runCli(['shift', 'start', '--dry-run', '--max-issues', '1'], sink.io, configPath, {
+      env: { GITHUB_TOKEN: 'x', SONAR_TOKEN: 'y', OPENAI_API_KEY: 'z' },
+      startDeps: { github, processIssue: processIssue as never, runDurably }
+    });
+
+    expect(code).toBe(0);
+    expect(processIssue).not.toHaveBeenCalled();
+    expect(github.createReportIssue).not.toHaveBeenCalled();
+    expect(github.findOrCreateDraftPr).not.toHaveBeenCalled();
+    expect(runDurably).not.toHaveBeenCalled();
+    const output = sink.out.join('\n');
+    expect(output).toContain('ranked 1');
+    expect(output).toContain('#1 score');
+    expect(output).not.toContain('#2 score');
   });
+
+  it('runs plug test', async () => {
+    const sink = makeIo();
+    const code = await runCli(['shift', 'plug-test'], sink.io);
+    expect(code).toBe(0);
+    expect(sink.out.join('\n')).toContain('PLUG TEST PASS');
+  }, 30000);
 });
