@@ -82,6 +82,13 @@ describe('SonarClient', () => {
     await expect(client.getGateStatus('acme:proofwatch', 1)).resolves.toEqual({ status: 'NONE', conditions: [] });
   });
 
+  it('returns NONE when the gate API 404s because analysis is pending', async () => {
+    const { fetchFn } = makeFetch([{ ok: false, status: 404, json: {} }]);
+    const client = new SonarClient({ token: 'secret', fetchFn });
+
+    await expect(client.getGateStatus('acme:proofwatch', 5)).resolves.toEqual({ status: 'NONE', conditions: [] });
+  });
+
   it('throws http errors without exposing the token', async () => {
     const { fetchFn } = makeFetch([{ ok: false, status: 403, json: {} }]);
     const client = new SonarClient({ token: 'topsecret', fetchFn });
@@ -114,6 +121,24 @@ describe('SonarClient', () => {
     ]);
   });
 
+  it('returns no issues when the issues API 404s because analysis is pending', async () => {
+    const { fetchFn } = makeFetch([{ ok: false, status: 404, json: {} }]);
+    const client = new SonarClient({ token: 'secret', fetchFn });
+
+    await expect(client.getIssues('acme:proofwatch', 5)).resolves.toEqual([]);
+  });
+
+  it('throws http errors from the issues API for non-404 statuses', async () => {
+    const { fetchFn } = makeFetch([{ ok: false, status: 500, json: {} }]);
+    const client = new SonarClient({ token: 'topsecret', fetchFn });
+
+    await expect(client.getIssues('acme:proofwatch', 5)).rejects.toMatchObject({
+      name: 'SonarHttpError',
+      status: 500,
+      message: 'SonarQube HTTP error: 500'
+    });
+  });
+
   it('polls through NONE until terminal status', async () => {
     const { fetchFn } = makeFetch([
       { ok: true, status: 200, json: { projectStatus: { status: 'NONE' } } },
@@ -126,6 +151,23 @@ describe('SonarClient', () => {
 
     await expect(client.pollGate({ projectKey: 'acme:proofwatch', pullRequest: 3, intervalMs: 250, timeoutMs: 1000 })).resolves.toEqual({ status: 'ERROR', conditions: [] });
     expect(sleeps).toEqual([250, 250]);
+  });
+
+  it('keeps waiting while the gate API 404s, then returns OK once analysed', async () => {
+    const { fetchFn, calls } = makeFetch([
+      { ok: false, status: 404, json: {} },
+      { ok: true, status: 200, json: { projectStatus: { status: 'OK', conditions: [] } } }
+    ]);
+    const sleeps: number[] = [];
+    let now = 0;
+    const client = new SonarClient({ fetchFn, sleepFn: async (ms) => { sleeps.push(ms); now += ms; }, nowFn: () => now });
+
+    await expect(client.pollGate({ projectKey: 'acme:proofwatch', pullRequest: 9, intervalMs: 250, timeoutMs: 5000 })).resolves.toEqual({
+      status: 'OK',
+      conditions: []
+    });
+    expect(sleeps).toEqual([250]);
+    expect(calls).toHaveLength(2);
   });
 
   it('returns immediately on OK', async () => {

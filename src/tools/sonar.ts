@@ -105,7 +105,11 @@ export class SonarClient {
   async getGateStatus(projectKey: string, pullRequest: number): Promise<GateResult> {
     const url = `${this.baseUrl}/api/qualitygates/project_status?projectKey=${encodeURIComponent(projectKey)}&pullRequest=${encodeURIComponent(String(pullRequest))}`;
     const response = await this.fetchFn(url, { headers: toHeaders(this.token) });
-    if (!response.ok) throw new SonarHttpError(response.status);
+    // Sonar answers 404 until the pull request analysis exists; treat that as "analysis pending".
+    if (!response.ok) {
+      if (response.status === 404) return { status: 'NONE', conditions: [] };
+      throw new SonarHttpError(response.status);
+    }
     const payload = await response.json();
     const projectStatus = isRecord(payload) ? payload.projectStatus : undefined;
     if (!isRecord(projectStatus)) return { status: 'NONE', conditions: [] };
@@ -119,7 +123,11 @@ export class SonarClient {
   async getIssues(projectKey: string, pullRequest: number): Promise<SonarIssue[]> {
     const url = `${this.baseUrl}/api/issues/search?componentKeys=${encodeURIComponent(projectKey)}&pullRequest=${encodeURIComponent(String(pullRequest))}&resolved=false&ps=100`;
     const response = await this.fetchFn(url, { headers: toHeaders(this.token) });
-    if (!response.ok) throw new SonarHttpError(response.status);
+    // Same as the gate: a missing pull request means no issues reported yet.
+    if (!response.ok) {
+      if (response.status === 404) return [];
+      throw new SonarHttpError(response.status);
+    }
     const payload = await response.json();
     const issues = isRecord(payload) && Array.isArray(payload.issues) ? payload.issues : [];
     return issues.map((issue): SonarIssue => {
@@ -141,6 +149,7 @@ export class SonarClient {
     const startedAt = this.nowFn();
     let lastStatus = 'NONE';
     for (;;) {
+      // getGateStatus reports a not-yet-analysed pull request as NONE, so a 404 keeps the wait alive.
       const result = await this.getGateStatus(options.projectKey, options.pullRequest);
       lastStatus = result.status;
       if (lastStatus === 'OK' || lastStatus === 'WARN' || lastStatus === 'ERROR') return result;
