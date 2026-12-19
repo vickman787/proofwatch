@@ -57,12 +57,30 @@ describe('runPytest', () => {
 
     const result = await runPytest({ cwd: '/work', testPath: 'tests/test_calc.py', timeoutMs: 5000, pythonBin: 'py', execFn });
 
-    expect(execFn).toHaveBeenCalledWith('py', ['-m', 'pytest', '-q', '-p', 'no:cacheprovider', 'tests/test_calc.py'], {
-      cwd: '/work',
-      timeoutMs: 5000,
-      env: { PYTHONDONTWRITEBYTECODE: '1' }
-    });
+    expect(execFn).toHaveBeenCalledWith(
+      'py',
+      ['-m', 'pytest', '-q', '-p', 'no:cacheprovider', '-o', 'addopts=', 'tests/test_calc.py'],
+      {
+        cwd: '/work',
+        timeoutMs: 5000,
+        env: { PYTHONDONTWRITEBYTECODE: '1' }
+      }
+    );
     expect(result).toMatchObject({ passed: true, exitCode: 0, timedOut: false, summary: { passed: 1, failed: 0, errors: 0, skipped: 0 } });
+  });
+
+  it('blanks target repository addopts so missing plugins cannot break verification', async () => {
+    const runArgs: string[][] = [];
+    const execFn = vi.fn(async (_file: string, args: string[]) => {
+      runArgs.push(args);
+      return { stdout: '1 passed in 0.01s\n', stderr: '', exitCode: 0 };
+    });
+
+    await runPytest({ cwd: '/work', pythonBin: 'py', execFn });
+
+    expect(runArgs).toHaveLength(1);
+    expect(runArgs[0]).toEqual(['-m', 'pytest', '-q', '-p', 'no:cacheprovider', '-o', 'addopts=']);
+    expect(runArgs[0][runArgs[0].indexOf('-o') + 1]).toBe('addopts=');
   });
 
   it('always disables bytecode writing so stale .pyc files cannot be reused', async () => {
@@ -134,8 +152,32 @@ describe('isCollectionError', () => {
     expect(isCollectionError({ passed: false, exitCode: 1, output: 'ModuleNotFoundError: nope\n', summary: { passed: 0, failed: 0, errors: 1, skipped: 0 }, durationMs: 1, timedOut: false })).toBe(true);
   });
 
+  it('treats pytest usage errors from injected addopts as environment errors', () => {
+    expect(
+      isCollectionError({
+        passed: false,
+        exitCode: 4,
+        output: 'ERROR: usage: pytest [options] [file_or_dir] [file_or_dir] [...]\nERROR: unrecognized arguments: --cov-branch --cov-report=term-missing\n',
+        summary: { passed: 0, failed: 0, errors: 0, skipped: 0 },
+        durationMs: 1,
+        timedOut: false
+      })
+    ).toBe(true);
+    expect(
+      isCollectionError({
+        passed: false,
+        exitCode: 2,
+        output: 'unrecognized arguments: --cov-branch\n',
+        summary: { passed: 0, failed: 0, errors: 0, skipped: 0 },
+        durationMs: 1,
+        timedOut: false
+      })
+    ).toBe(true);
+  });
+
   it('does not flag ordinary test failures', () => {
     expect(isCollectionError({ passed: false, exitCode: 1, output: 'AssertionError\n', summary: { passed: 0, failed: 1, errors: 0, skipped: 0 }, durationMs: 1, timedOut: false })).toBe(false);
+    expect(isCollectionError({ passed: false, exitCode: 1, output: 'F  [100%]\nFAILED test_calc.py::test_add - assert -1 == 5\n1 failed in 0.03s', summary: { passed: 0, failed: 1, errors: 0, skipped: 0 }, durationMs: 1, timedOut: false })).toBe(false);
   });
 });
 

@@ -94,7 +94,9 @@ async function defaultExecFn(
 export async function runPytest(options: { cwd: string; testPath?: string; timeoutMs?: number; pythonBin?: string; execFn?: PytestExecFn }): Promise<PytestRunResult> {
   const pythonBin = options.pythonBin ?? 'python3';
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
-  const args = ['-m', 'pytest', '-q', '-p', 'no:cacheprovider'];
+  // `-o addopts=` blanks target-repo addopts (for example --cov* flags from tox.ini) so
+  // verification runs cannot fail on plugins the Proofwatch interpreter does not have.
+  const args = ['-m', 'pytest', '-q', '-p', 'no:cacheprovider', '-o', 'addopts='];
   if (options.testPath) args.push(options.testPath);
 
   const startedAt = Date.now();
@@ -120,5 +122,9 @@ export async function runSingleTest(options: { cwd: string; testPath: string; ti
 }
 
 export function isCollectionError(result: PytestRunResult): boolean {
+  // pytest usage errors (exit 4) and rejected arguments are environment problems, not
+  // failing tests: retrying the fix cannot help, so treat them like collection errors.
+  if (result.exitCode === 4) return true;
+  if (/unrecognized arguments/i.test(result.output)) return true;
   return (result.exitCode === 2 || result.summary.errors > 0) && /ERROR collecting|ModuleNotFoundError|ImportError|SyntaxError/i.test(result.output);
 }

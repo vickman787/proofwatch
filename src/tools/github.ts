@@ -1,5 +1,3 @@
-import { Octokit } from '@octokit/rest';
-
 export class ForkGuardError extends Error {
   constructor(message: string) {
     super(message);
@@ -33,20 +31,21 @@ export interface DraftPrResult {
   created: boolean;
 }
 
-export interface GithubClientLike {
-  rest: {
-    issues: {
-      listForRepo: (params: Record<string, unknown>) => Promise<{ data: unknown }>;
-      create: (params: Record<string, unknown>) => Promise<{ data: unknown }>;
-    };
-    pulls: {
-      list: (params: Record<string, unknown>) => Promise<{ data: unknown }>;
-      create: (params: Record<string, unknown>) => Promise<{ data: unknown }>;
-    };
-  };
+export interface FetchResponseLike {
+  ok: boolean;
+  status: number;
+  text(): Promise<string>;
 }
 
-type LabelLike = string | { name?: unknown };
+/**
+ * The subset of the global `fetch` signature this client uses: a string URL
+ * plus a plain init object. Kept minimal so tests can inject a stub.
+ */
+export type FetchFn = (
+  url: string,
+  init: { method: string; headers: Record<string, string>; body?: string }
+) => Promise<FetchResponseLike>;
+
 type IssueLike = {
   number?: unknown;
   title?: unknown;
@@ -58,6 +57,10 @@ type IssueLike = {
   pull_request?: unknown;
 };
 type PullLike = { number?: unknown; html_url?: unknown };
+
+const API_BASE = 'https://api.github.com';
+const API_VERSION = '2022-11-28';
+const PAGE_SIZE = 100;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null;
@@ -105,36 +108,40 @@ function toPull(item: unknown): DraftPrResult | null {
   return number >= 0 && url ? { number, url, created: false } : null;
 }
 
-export interface OctokitRequestOptions {
-  request?: { headers: { authorization: string } };
+function parseJsonBody(text: string): unknown {
+  if (!text.trim()) return undefined;
+  try {
+    return JSON.parse(text) as unknown;
+  } catch {
+    return undefined;
+  }
+}
+
+function redact(text: string, secret: string | undefined): string {
+  if (!secret) return text;
+  return text.split(secret).join('[redacted]');
 }
 
 /**
- * Builds the Octokit constructor options for the fork client.
+ * Thin GitHub REST client for the fork.
  *
- * Credential proxies that swap tokens often only rewrite an explicit
- * `Authorization: Bearer <token>` header, so a present token becomes a Bearer
- * request header instead of Octokit's `auth` option (which would emit
- * `authorization: token <token>`). Without a token no auth or headers are set.
+ * Uses the global `fetch` rather than Octokit: credential proxies only swap an
+ * explicit `Authorization: Bearer <token>` header, and Octokit's request path
+ * does not produce one.
  */
-export function buildOctokitOptions(token?: string | null): OctokitRequestOptions {
-  const value = token?.trim();
-  if (!value) return {};
-  return { request: { headers: { authorization: `Bearer ${value}` } } };
-}
-
 export class GithubFork {
   readonly owner: string;
   readonly repo: string;
-  private readonly client: GithubClientLike;
+  private readonly token: string | undefined;
+  private readonly fetchFn: FetchFn;
 
-  constructor(options: { forkRepo: string; client?: GithubClientLike; token?: string }) {
+  constructor(options: { forkRepo: string; token?: string; fetchFn?: FetchFn }) {
     const parsed = parseRepoSlug(options.forkRepo);
     this.owner = parsed.owner;
     this.repo = parsed.repo;
-    this.client =
-      options.client ??
-      new Octokit(buildOctokitOptions(options.token)) as unknown as GithubClientLike;
+    const token = options.token?.trim();
+    this.token = token ? token : undefined;
+    this.fetchFn = options.fetchFn ?? ((url, init) => fetch(url, init));
   }
 
   assertAllowed(owner: string, repo: string): void {
@@ -145,51 +152,77 @@ export class GithubFork {
     }
   }
 
+  private repoPath(suffix: string): string {
+    return `/repos/${encodeURIComponent(this.owner)}/${encodeURIComponent(this.repo)}${suffix}`;
+  }
+
+  private async request(method: 'GET' | 'POST', path: string, body?: unknown): Promise<unknown> {
+    const headers: Record<string, string> = {
+      accept: 'application/vnd.github+json',
+      'x-github-api-version': API_VERSION
+    };
+    if (this.token) headers.authorization = `Bearer ${this.token}`;
+    let payload: string | undefined;
+    if (body !== undefined) {
+      headers['content-type'] = 'application/json';
+      payload = JSON.stringify(body);
+    }
+
+    let response: FetchResponseLike;
+    try {
+      response = await this.fetchFn(`${API_BASE}${path}`, { method, headers, body: payload });
+    } catch (cause) {
+      const message = cause instanceof Error ? cause.message : String(cause);
+      throw new Error(`GitHub ${method} ${path} failed: ${redact(message, this.token)}`);
+    }
+
+    const text = await response.text();
+    const data = parseJsonBody(text);
+    if (response.status < 200 || response.status >= 300) {
+      const detail = isRecord(data) && typeof data.message === 'string' ? `: ${data.message}` : '';
+      throw new Error(`GitHub ${method} ${path} failed with HTTP ${response.status}${redact(detail, this.token)}`);
+    }
+    return data;
+  }
+
   async listBugIssues(label?: string): Promise<BugIssue[]> {
     this.assertAllowed(this.owner, this.repo);
     const issues: BugIssue[] = [];
     const labels = label ?? 'bug';
     for (let page = 1; ; page += 1) {
-      const response = await this.client.rest.issues.listForRepo({
-        owner: this.owner,
-        repo: this.repo,
+      const query = new URLSearchParams({
         labels,
         state: 'open',
-        per_page: 100,
-        page
+        per_page: String(PAGE_SIZE),
+        page: String(page)
       });
-      const items = Array.isArray(response.data) ? response.data : [];
+      const data = await this.request('GET', this.repoPath(`/issues?${query.toString()}`));
+      const items = Array.isArray(data) ? data : [];
       for (const item of items) {
         const issue = toIssue(item);
         if (issue) issues.push(issue);
       }
-      if (page === 1 && items.length > 1) break;
-      if (page > 1 || items.length < 100) break;
+      if (items.length < PAGE_SIZE) break;
     }
     return issues;
   }
 
   async findOrCreateDraftPr(options: { branch: string; title: string; body: string; base?: string }): Promise<DraftPrResult> {
     this.assertAllowed(this.owner, this.repo);
-    const existing = await this.client.rest.pulls.list({
-      owner: this.owner,
-      repo: this.repo,
-      head: `${this.owner}:${options.branch}`,
-      state: 'open'
-    });
-    const existingItems = Array.isArray(existing.data) ? existing.data : [];
+    const query = new URLSearchParams({ head: `${this.owner}:${options.branch}`, state: 'open' });
+    const existing = await this.request('GET', this.repoPath(`/pulls?${query.toString()}`));
+    const existingItems = Array.isArray(existing) ? existing : [];
     const firstExisting = toPull(existingItems[0]);
     if (firstExisting) return firstExisting;
-    const created = await this.client.rest.pulls.create({
-      owner: this.owner,
-      repo: this.repo,
+
+    const created = await this.request('POST', this.repoPath('/pulls'), {
       head: options.branch,
       base: options.base ?? 'main',
       title: options.title,
       body: options.body,
       draft: true
     });
-    const data = isRecord(created.data) ? created.data : {};
+    const data = isRecord(created) ? created : {};
     return {
       number: asNumber(data.number),
       url: asString(data.html_url),
@@ -199,13 +232,11 @@ export class GithubFork {
 
   async createReportIssue(options: { title: string; body: string }): Promise<{ number: number; url: string }> {
     this.assertAllowed(this.owner, this.repo);
-    const created = await this.client.rest.issues.create({
-      owner: this.owner,
-      repo: this.repo,
+    const created = await this.request('POST', this.repoPath('/issues'), {
       title: options.title,
       body: options.body
     });
-    const data = isRecord(created.data) ? created.data : {};
+    const data = isRecord(created) ? created : {};
     return { number: asNumber(data.number), url: asString(data.html_url) };
   }
 }
