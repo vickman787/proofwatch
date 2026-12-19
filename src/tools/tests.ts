@@ -16,10 +16,16 @@ export interface PytestRunResult {
   timedOut: boolean;
 }
 
+export interface PytestExecOptions {
+  cwd: string;
+  timeoutMs: number;
+  env: Record<string, string>;
+}
+
 export type PytestExecFn = (
   file: string,
   args: string[],
-  options: { cwd: string; timeoutMs: number }
+  options: PytestExecOptions
 ) => Promise<{ stdout: string; stderr: string; exitCode?: number; timedOut?: boolean }>;
 
 const DEFAULT_TIMEOUT_MS = 120000;
@@ -69,10 +75,10 @@ export function parsePytestSummary(output: string): PytestSummary {
 async function defaultExecFn(
   file: string,
   args: string[],
-  options: { cwd: string; timeoutMs: number }
+  options: PytestExecOptions
 ): Promise<{ stdout: string; stderr: string; exitCode: number; timedOut?: boolean }> {
   try {
-    const result = await execa(file, args, { cwd: options.cwd, reject: false, timeout: options.timeoutMs });
+    const result = await execa(file, args, { cwd: options.cwd, env: options.env, reject: false, timeout: options.timeoutMs });
     return {
       stdout: result.stdout ?? '',
       stderr: result.stderr ?? '',
@@ -93,7 +99,7 @@ export async function runPytest(options: { cwd: string; testPath?: string; timeo
 
   const startedAt = Date.now();
   const execFn = options.execFn ?? defaultExecFn;
-  const result = await execFn(pythonBin, args, { cwd: options.cwd, timeoutMs });
+  const result = await execFn(pythonBin, args, { cwd: options.cwd, timeoutMs, env: { PYTHONDONTWRITEBYTECODE: '1' } });
   const durationMs = Date.now() - startedAt;
   const output = joinOutput(result.stdout, result.stderr);
   const summary = parsePytestSummary(output);

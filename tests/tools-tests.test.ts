@@ -57,8 +57,29 @@ describe('runPytest', () => {
 
     const result = await runPytest({ cwd: '/work', testPath: 'tests/test_calc.py', timeoutMs: 5000, pythonBin: 'py', execFn });
 
-    expect(execFn).toHaveBeenCalledWith('py', ['-m', 'pytest', '-q', '-p', 'no:cacheprovider', 'tests/test_calc.py'], { cwd: '/work', timeoutMs: 5000 });
+    expect(execFn).toHaveBeenCalledWith('py', ['-m', 'pytest', '-q', '-p', 'no:cacheprovider', 'tests/test_calc.py'], {
+      cwd: '/work',
+      timeoutMs: 5000,
+      env: { PYTHONDONTWRITEBYTECODE: '1' }
+    });
     expect(result).toMatchObject({ passed: true, exitCode: 0, timedOut: false, summary: { passed: 1, failed: 0, errors: 0, skipped: 0 } });
+  });
+
+  it('always disables bytecode writing so stale .pyc files cannot be reused', async () => {
+    type ExecOptions = { cwd: string; timeoutMs: number; env: Record<string, string> };
+    const calls: Array<{ file: string; args: string[]; options: ExecOptions }> = [];
+    const execFn = vi.fn(async (file: string, args: string[], options: ExecOptions) => {
+      calls.push({ file, args, options });
+      return { stdout: '1 passed in 0.01s\n', stderr: '', exitCode: 0 };
+    });
+
+    await runPytest({ cwd: '/work', testPath: 'test_calc.py', execFn });
+    await runSingleTest({ cwd: '/work', testPath: 'test_calc.py', execFn });
+
+    expect(calls).toHaveLength(2);
+    for (const call of calls) {
+      expect(call.options.env).toEqual({ PYTHONDONTWRITEBYTECODE: '1' });
+    }
   });
 
   it('maps failing, timed out, and spawned error runs', async () => {

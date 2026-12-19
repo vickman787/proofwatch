@@ -82,3 +82,5 @@ Cumulative recorded spend after milestone 4: **$4.477048 of the $20 cap**
 estimates used where token counts were visible).
 Final verification: 177/177 tests, typecheck clean, coverage
 90.77% stmts / 81% branches / 88.03% funcs / 91.86% lines, thresholds hold.
+
+| 15:57 | ci-stale-bytecode-fix | PYTHONDONTWRITEBYTECODE=1 in pytest runner env + unit test | DeepSeek V4.1 Flash (FortyTwo) | 0.055614 est. upper bound (unpriced; 162,538 in / 5,711 out) | Completed; 178/178 tests, typecheck clean. Fixes CI run 50501651680 stale __pycache__ reuse |
