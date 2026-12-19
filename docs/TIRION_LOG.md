@@ -84,3 +84,4 @@ Final verification: 177/177 tests, typecheck clean, coverage
 90.77% stmts / 81% branches / 88.03% funcs / 91.86% lines, thresholds hold.
 
 | 15:57 | ci-stale-bytecode-fix | PYTHONDONTWRITEBYTECODE=1 in pytest runner env + unit test | DeepSeek V4.1 Flash (FortyTwo) | 0.055614 est. upper bound (unpriced; 162,538 in / 5,711 out) | Completed; 178/178 tests, typecheck clean. Fixes CI run 50501651680 stale __pycache__ reuse |
+| 16:07 | live-run-gaps | Default ensureTargetClone (public clone/fetch/ff-only), authenticated pushBranch via extraHeader with secret scrubbing, SONAR_TOKEN optional | DeepSeek V4.1 Flash (FortyTwo) | 0.187768 est. upper bound (unpriced; 536,674 in / 22,305 out) | Completed edits; session ended on .env.example edit permission (coordinator updated comment); 191/191 tests, typecheck + coverage thresholds pass |

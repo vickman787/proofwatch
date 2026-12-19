@@ -1,18 +1,22 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { access, chmod, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { access, chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { execa } from 'execa';
 import {
   branchNameForIssue,
+  buildPushArgs,
   changedFiles,
+  cloneUrlForRepo,
   commitAll,
   currentBranch,
   diffStats,
+  ensureTargetClone,
   ensureWorktree,
   headHash,
   pushBranch,
-  removeWorktree
+  removeWorktree,
+  scrubSecrets
 } from '../src/tools/git.js';
 
 const repos: string[] = [];
@@ -219,5 +223,193 @@ describe('git helpers', () => {
   it('throws when pushing without a remote', async () => {
     const repo = await initRepo();
     await expect(pushBranch(repo, 'main')).rejects.toThrow(/git push failed/i);
+  });
+});
+
+describe('cloneUrlForRepo', () => {
+  it('builds a tokenless public GitHub clone URL', () => {
+    expect(cloneUrlForRepo('vickman787/arrow')).toBe('https://github.com/vickman787/arrow.git');
+    expect(cloneUrlForRepo('vickman787/arrow')).not.toContain('@');
+    expect(cloneUrlForRepo('https://github.com/vickman787/arrow.git')).toBe('https://github.com/vickman787/arrow.git');
+    expect(cloneUrlForRepo('https://user:secret-token@github.com/vickman787/arrow.git')).toBe('https://github.com/vickman787/arrow.git');
+    expect(cloneUrlForRepo('https://user:secret-token@github.com/vickman787/arrow.git')).not.toContain('secret-token');
+    expect(() => cloneUrlForRepo('  ')).toThrow(/invalid fork repo/i);
+  });
+});
+
+describe('ensureTargetClone', () => {
+  async function initOrigin(branch = 'main'): Promise<string> {
+    const dir = await mkdtemp(join(tmpdir(), 'proofwatch-origin-'));
+    repos.push(dir);
+    await runGit(dir, ['init', '-b', branch]);
+    await configureUser(dir);
+    await writeFile(join(dir, 'README.md'), 'hello\n');
+    await runGit(dir, ['add', 'README.md']);
+    await runGit(dir, ['commit', '-m', 'initial']);
+    return dir;
+  }
+
+  async function configureUser(dir: string): Promise<void> {
+    await runGit(dir, ['config', 'user.name', 'Proofwatch Test']);
+    await runGit(dir, ['config', 'user.email', 'test@example.com']);
+  }
+
+  async function tempTarget(): Promise<string> {
+    const root = await mkdtemp(join(tmpdir(), 'proofwatch-target-'));
+    repos.push(root);
+    return join(root, 'nested', 'target');
+  }
+
+  function localCloneUrl(origin: string): () => string {
+    return () => origin;
+  }
+
+  it('clones into a missing target dir, creating parents and checking out the default branch', async () => {
+    const origin = await initOrigin();
+    const target = await tempTarget();
+
+    const result = await ensureTargetClone(target, 'owner/repo', { cloneUrl: localCloneUrl(origin) });
+
+    expect(result).toBe(target);
+    await expect(access(join(target, '.git'))).resolves.toBeUndefined();
+    expect(await currentBranch(target)).toBe('main');
+    expect(await headHash(target)).toBe(await headHash(origin));
+    expect(await readFile(join(target, 'README.md'), 'utf8')).toBe('hello\n');
+  });
+
+  it('fetches and fast-forwards an existing clone to a new upstream commit', async () => {
+    const origin = await initOrigin();
+    const target = await tempTarget();
+    await ensureTargetClone(target, 'owner/repo', { cloneUrl: localCloneUrl(origin) });
+    const before = await headHash(target);
+    await writeFile(join(origin, 'upstream.txt'), 'new\n');
+    await runGit(origin, ['add', 'upstream.txt']);
+    await runGit(origin, ['commit', '-m', 'upstream commit']);
+    const upstream = await headHash(origin);
+
+    await ensureTargetClone(target, 'owner/repo', { cloneUrl: localCloneUrl(origin) });
+
+    expect(await headHash(target)).toBe(upstream);
+    expect(await headHash(target)).not.toBe(before);
+    expect(await currentBranch(target)).toBe('main');
+  });
+
+  it('leaves worktrees elsewhere untouched while refreshing the target', async () => {
+    const origin = await initOrigin();
+    const target = await tempTarget();
+    await ensureTargetClone(target, 'owner/repo', { cloneUrl: localCloneUrl(origin) });
+    const worktreeRoot = await mkdtemp(join(tmpdir(), 'proofwatch-wt-'));
+    repos.push(worktreeRoot);
+    const worktreeDir = join(worktreeRoot, 'issue-1');
+    await ensureWorktree({ repoDir: target, worktreeDir, branch: 'proofwatch/issue-1' });
+    const worktreeHead = await headHash(worktreeDir);
+    await writeFile(join(worktreeDir, 'scratch.txt'), 'in progress\n');
+    await writeFile(join(origin, 'upstream.txt'), 'new\n');
+    await runGit(origin, ['add', 'upstream.txt']);
+    await runGit(origin, ['commit', '-m', 'upstream commit']);
+
+    await ensureTargetClone(target, 'owner/repo', { cloneUrl: localCloneUrl(origin) });
+
+    expect(await headHash(target)).toBe(await headHash(origin));
+    expect(await headHash(worktreeDir)).toBe(worktreeHead);
+    expect(await currentBranch(worktreeDir)).toBe('proofwatch/issue-1');
+    expect(await readFile(join(worktreeDir, 'scratch.txt'), 'utf8')).toBe('in progress\n');
+    await removeWorktree(target, worktreeDir);
+  });
+
+  it('falls back to master when origin/HEAD is unset', async () => {
+    const origin = await initOrigin('master');
+    const target = await tempTarget();
+    await ensureTargetClone(target, 'owner/repo', { cloneUrl: localCloneUrl(origin) });
+    await runGit(target, ['remote', 'set-head', 'origin', '-d']);
+
+    await ensureTargetClone(target, 'owner/repo', { cloneUrl: localCloneUrl(origin) });
+
+    expect(await currentBranch(target)).toBe('master');
+  });
+
+  it('falls back to main when origin/HEAD is unset and master is absent', async () => {
+    const origin = await initOrigin('main');
+    const target = await tempTarget();
+    await ensureTargetClone(target, 'owner/repo', { cloneUrl: localCloneUrl(origin) });
+    await runGit(target, ['remote', 'set-head', 'origin', '-d']);
+
+    await ensureTargetClone(target, 'owner/repo', { cloneUrl: localCloneUrl(origin) });
+
+    expect(await currentBranch(target)).toBe('main');
+  });
+
+  it('throws instead of discarding local commits when the branch cannot fast-forward', async () => {
+    const origin = await initOrigin();
+    const target = await tempTarget();
+    await ensureTargetClone(target, 'owner/repo', { cloneUrl: localCloneUrl(origin) });
+    await configureUser(target);
+    await writeFile(join(target, 'local.txt'), 'local\n');
+    await runGit(target, ['add', 'local.txt']);
+    await runGit(target, ['commit', '-m', 'local commit']);
+    const local = await headHash(target);
+    await writeFile(join(origin, 'upstream.txt'), 'new\n');
+    await runGit(origin, ['add', 'upstream.txt']);
+    await runGit(origin, ['commit', '-m', 'upstream commit']);
+
+    await expect(ensureTargetClone(target, 'owner/repo', { cloneUrl: localCloneUrl(origin) })).rejects.toThrow(/cannot fast-forward main to origin\/main/i);
+    expect(await headHash(target)).toBe(local);
+  });
+
+  it('fails clearly when the target dir exists but is not a git clone', async () => {
+    const origin = await initOrigin();
+    const target = await tempTarget();
+    await mkdir(dirname(target), { recursive: true });
+    await mkdir(target, { recursive: true });
+    await writeFile(join(target, 'junk.txt'), 'junk\n');
+
+    await expect(ensureTargetClone(target, 'owner/repo', { cloneUrl: localCloneUrl(origin) })).rejects.toThrow(/git clone failed/i);
+  });
+});
+
+describe('push authentication', () => {
+  it('adds the GitHub bearer header only when a token is present', () => {
+    expect(buildPushArgs('fix/1')).toEqual(['push', '-u', 'origin', 'fix/1']);
+    expect(buildPushArgs('fix/1', 'fork')).toEqual(['push', '-u', 'fork', 'fix/1']);
+    expect(buildPushArgs('fix/1', 'origin', 'secret-token')).toEqual([
+      '-c',
+      'http.https://github.com/.extraHeader=AUTHORIZATION: bearer secret-token',
+      'push',
+      '-u',
+      'origin',
+      'fix/1'
+    ]);
+  });
+
+  it('scrubs tokens and authorization headers from text', () => {
+    expect(scrubSecrets('push rejected for secret-token', 'secret-token')).toBe('push rejected for ***');
+    expect(scrubSecrets('AUTHORIZATION: bearer secret-token')).toBe('AUTHORIZATION: bearer ***');
+    expect(scrubSecrets('AUTHORIZATION: Basic c2VjcmV0')).toBe('AUTHORIZATION: Basic ***');
+    expect(scrubSecrets('extraHeader=AUTHORIZATION: bearer secret-token\nnext line', 'secret-token')).toBe('extraHeader=***\nnext line');
+    expect(scrubSecrets('nothing to hide')).toBe('nothing to hide');
+  });
+
+  it('pushes to a remote with the bearer header when a token is provided', async () => {
+    const repo = await initRepo();
+    const remote = await mkdtemp(join(tmpdir(), 'proofwatch-remote-'));
+    repos.push(remote);
+    await execa('git', ['init', '--bare'], { cwd: remote });
+    await runGit(repo, ['remote', 'add', 'origin', remote]);
+
+    await expect(pushBranch(repo, 'main', 'origin', { token: 'secret-token' })).resolves.toBeUndefined();
+    const pushed = await execa('git', ['show-ref', '--verify', '--quiet', 'refs/heads/main'], { cwd: remote, reject: false });
+    expect(pushed.exitCode).toBe(0);
+  });
+
+  it('never leaks the token in push errors', async () => {
+    const repo = await initRepo();
+    const explicit = await pushBranch(repo, 'main', 'origin', { token: 'explicit-secret-token' }).catch((error: Error) => error);
+    expect(explicit).toBeInstanceOf(Error);
+    expect((explicit as Error).message).toMatch(/git push failed/i);
+    expect((explicit as Error).message).not.toContain('explicit-secret-token');
+
+    const fromEnv = await pushBranch(repo, 'main', 'origin', { env: { ...process.env, GITHUB_TOKEN: 'env-secret-token' } }).catch((error: Error) => error);
+    expect(fromEnv).toBeInstanceOf(Error);
+    expect((fromEnv as Error).message).not.toContain('env-secret-token');
   });
 });

@@ -1,6 +1,6 @@
 import { execa } from 'execa';
-import { mkdir } from 'node:fs/promises';
-import { dirname } from 'node:path';
+import { access, mkdir } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
 
 async function runGit(dir: string, args: string[]): Promise<{ stdout: string; stderr: string; exitCode: number }> {
   const result = await execa('git', args, { cwd: dir, reject: false });
@@ -158,9 +158,106 @@ export async function commitAll(dir: string, message: string): Promise<string | 
   return headHash(dir);
 }
 
-export async function pushBranch(dir: string, branch: string, remote = 'origin'): Promise<void> {
-  const result = await execa('git', ['push', '-u', remote, branch], { cwd: dir, reject: false });
-  if ((result.exitCode ?? 0) !== 0) {
-    throw new Error(`git push failed: ${result.stderr || result.stdout}`);
+function nonInteractiveEnv(env?: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  return { ...(env ?? process.env), GIT_TERMINAL_PROMPT: '0' };
+}
+
+export function buildPushArgs(branch: string, remote = 'origin', token?: string): string[] {
+  const args: string[] = [];
+  if (token) {
+    args.push('-c', `http.https://github.com/.extraHeader=AUTHORIZATION: bearer ${token}`);
   }
+  args.push('push', '-u', remote, branch);
+  return args;
+}
+
+export function scrubSecrets(text: string, token?: string): string {
+  let scrubbed = String(text ?? '');
+  if (token) scrubbed = scrubbed.split(token).join('***');
+  scrubbed = scrubbed.replace(/(AUTHORIZATION:\s*(?:bearer|basic)\s+)\S+/gi, '$1***');
+  scrubbed = scrubbed.replace(/extraHeader=[^\r\n]*/gi, 'extraHeader=***');
+  return scrubbed;
+}
+
+export interface PushBranchOptions {
+  token?: string;
+  env?: NodeJS.ProcessEnv;
+}
+
+export async function pushBranch(dir: string, branch: string, remote = 'origin', options: PushBranchOptions = {}): Promise<void> {
+  const env = options.env ?? process.env;
+  const token = (options.token ?? env.GITHUB_TOKEN)?.trim() || undefined;
+  const result = await execa('git', buildPushArgs(branch, remote, token), { cwd: dir, reject: false, env: nonInteractiveEnv(env) });
+  if ((result.exitCode ?? 0) !== 0) {
+    throw new Error(`git push failed: ${scrubSecrets(result.stderr || result.stdout, token)}`);
+  }
+}
+
+export function cloneUrlForRepo(forkRepo: string): string {
+  const trimmed = forkRepo.trim();
+  const withoutProtocol = trimmed.replace(/^[a-z][a-z0-9+.-]*:\/\//i, '');
+  const at = withoutProtocol.lastIndexOf('@');
+  const withoutUserInfo = at >= 0 ? withoutProtocol.slice(at + 1) : withoutProtocol;
+  const slug = withoutUserInfo
+    .replace(/^github\.com\//i, '')
+    .replace(/\.git$/i, '')
+    .replace(/^\/+/, '')
+    .replace(/\/+$/, '');
+  if (!slug) throw new Error(`Invalid fork repo: ${forkRepo}`);
+  return `https://github.com/${slug}.git`;
+}
+
+async function pathExists(path: string): Promise<boolean> {
+  try {
+    await access(path);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function remoteDefaultBranch(dir: string): Promise<string> {
+  const head = await execa('git', ['symbolic-ref', '--short', 'refs/remotes/origin/HEAD'], { cwd: dir, reject: false });
+  const ref = (head.stdout ?? '').trim();
+  if ((head.exitCode ?? 0) === 0 && ref.startsWith('origin/') && ref.length > 'origin/'.length) {
+    return ref.slice('origin/'.length);
+  }
+  for (const candidate of ['master', 'main']) {
+    const exists = await execa('git', ['show-ref', '--verify', '--quiet', `refs/remotes/origin/${candidate}`], { cwd: dir, reject: false });
+    if ((exists.exitCode ?? 0) === 0) return candidate;
+  }
+  throw new Error(`cannot determine the default branch for ${dir}: origin/HEAD is unset and neither origin/master nor origin/main exists`);
+}
+
+export interface EnsureTargetCloneOptions {
+  cloneUrl?: (forkRepo: string) => string;
+  env?: NodeJS.ProcessEnv;
+}
+
+export async function ensureTargetClone(dir: string, forkRepo: string, options: EnsureTargetCloneOptions = {}): Promise<string> {
+  const env = nonInteractiveEnv(options.env);
+  if (!(await pathExists(join(dir, '.git')))) {
+    await mkdir(dirname(dir), { recursive: true });
+    const url = (options.cloneUrl ?? cloneUrlForRepo)(forkRepo);
+    const clone = await execa('git', ['clone', url, dir], { reject: false, env });
+    if ((clone.exitCode ?? 0) !== 0) {
+      throw new Error(`git clone failed for ${forkRepo} into ${dir}: ${scrubSecrets(clone.stderr || clone.stdout)}`);
+    }
+    return dir;
+  }
+
+  const fetch = await execa('git', ['fetch', '--prune', 'origin'], { cwd: dir, reject: false, env });
+  if ((fetch.exitCode ?? 0) !== 0) {
+    throw new Error(`git fetch failed in ${dir}: ${scrubSecrets(fetch.stderr || fetch.stdout)}`);
+  }
+  const branch = await remoteDefaultBranch(dir);
+  const checkout = await execa('git', ['checkout', branch], { cwd: dir, reject: false, env });
+  if ((checkout.exitCode ?? 0) !== 0) {
+    throw new Error(`git checkout ${branch} failed in ${dir} (uncommitted work or a conflicting branch is in the way): ${scrubSecrets(checkout.stderr || checkout.stdout)}`);
+  }
+  const fastForward = await execa('git', ['merge', '--ff-only', `origin/${branch}`], { cwd: dir, reject: false, env });
+  if ((fastForward.exitCode ?? 0) !== 0) {
+    throw new Error(`cannot fast-forward ${branch} to origin/${branch} in ${dir} (local commits or conflicting changes): ${scrubSecrets(fastForward.stderr || fastForward.stdout)}`);
+  }
+  return dir;
 }

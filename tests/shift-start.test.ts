@@ -72,8 +72,25 @@ describe('parseStartArgs', () => {
 describe('runShiftStart', () => {
   it('reports missing token names without secrets', async () => {
     const { dir } = await tempRoot();
-    await writeFile(join(dir, 'proofwatch.config.json'), JSON.stringify({ forkRepo: 'owner/repo', sonarProjectKey: 'key', ledgerDir: join(dir, 'ledger'), logDir: join(dir, 'logs'), spendCapUsd: 12 }, null, 2), 'utf8');
-    await expect(runShiftStart({ config: JSON.parse(await readFile(join(dir, 'proofwatch.config.json'), 'utf8')), env: { GITHUB_TOKEN: '', SONAR_TOKEN: '', OPENAI_API_KEY: '' }, rootDir: dir })).rejects.toThrow('Missing required environment variable(s): GITHUB_TOKEN, SONAR_TOKEN. Set them in your environment (never commit them).');
+    const config = JSON.parse(await readFile(join(dir, 'proofwatch.config.json'), 'utf8'));
+    const error = await runShiftStart({ config, env: { GITHUB_TOKEN: '', OPENAI_API_KEY: '' }, rootDir: dir }).catch((thrown: Error) => thrown);
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).message).toBe('Missing required environment variable(s): GITHUB_TOKEN, OPENAI_API_KEY. Set them in your environment (never commit them).');
+    expect((error as Error).message).not.toContain('SONAR_TOKEN');
+  });
+
+  it('starts a shift without SONAR_TOKEN', async () => {
+    const { dir, configPath } = await tempRoot();
+    const config = JSON.parse(await readFile(configPath, 'utf8'));
+    const github = { listBugIssues: vi.fn().mockResolvedValue([bugIssue({ number: 1, title: 'bug one' })]), findOrCreateDraftPr: vi.fn(), createReportIssue: vi.fn().mockResolvedValue({ number: 99, url: 'https://example.test/issues/99' }) };
+    const processIssue = vi.fn(async (): Promise<PipelineResult> => ({ ledger: newLedger(1, 'bug one'), outcome: 'needs_human' }));
+    const runDurably = vi.fn(async (stages: any) => { await stages.scout(); await stages.processQueue(); return stages.report(); });
+
+    const result = await runShiftStart({ config, env: { GITHUB_TOKEN: 'x', OPENAI_API_KEY: 'z' }, out: () => undefined, rootDir: dir, deps: { github, processIssue, runDurably } });
+
+    expect(processIssue).toHaveBeenCalledTimes(1);
+    expect(result.results).toHaveLength(1);
+    expect(result.reportIssueUrl).toBe('https://example.test/issues/99');
   });
 
   it('dry-runs and writes shift state', async () => {
@@ -159,6 +176,7 @@ describe('runCli start', () => {
     const sink = makeIo();
     const code = await runCli(['shift', 'start'], sink.io, configPath, { env: { GITHUB_TOKEN: '', SONAR_TOKEN: '', OPENAI_API_KEY: '' } });
     expect(code).toBe(1);
-    expect(sink.err.join('\n')).toContain('Missing required environment variable(s): GITHUB_TOKEN, SONAR_TOKEN');
+    expect(sink.err.join('\n')).toContain('Missing required environment variable(s): GITHUB_TOKEN, OPENAI_API_KEY');
+    expect(sink.err.join('\n')).not.toContain('SONAR_TOKEN');
   });
 });

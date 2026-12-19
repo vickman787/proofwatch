@@ -8,7 +8,7 @@ import { runRegressionRechecks } from '../crew/recheck.js';
 import { runShiftDurably, type ShiftStages } from '../crew/omega.js';
 import type { BugIssue, DraftPrResult } from '../tools/github.js';
 import { GithubFork } from '../tools/github.js';
-import { diffStats as gitDiffStats, ensureWorktree as gitEnsureWorktree, changedFiles as gitChangedFiles, commitAll as gitCommitAll, pushBranch as gitPushBranch } from '../tools/git.js';
+import { diffStats as gitDiffStats, ensureTargetClone as gitEnsureTargetClone, ensureWorktree as gitEnsureWorktree, changedFiles as gitChangedFiles, commitAll as gitCommitAll, pushBranch as gitPushBranch } from '../tools/git.js';
 import { resolveTirionSettings, runTirion } from '../tools/tirion.js';
 import { runPytest, runSingleTest as runSingleTestTool, isCollectionError } from '../tools/tests.js';
 import { SonarClient } from '../tools/sonar.js';
@@ -84,7 +84,6 @@ async function atomicJsonWrite(path: string, value: unknown): Promise<void> {
 function missingTokens(env: NodeJS.ProcessEnv, dryRun: boolean, deps: Partial<ShiftRuntimeDeps>): string[] {
   const missing: string[] = [];
   if (!dryRun && !deps.github && !env.GITHUB_TOKEN) missing.push('GITHUB_TOKEN');
-  if (!dryRun && !deps.processIssue && !env.SONAR_TOKEN) missing.push('SONAR_TOKEN');
   if (!dryRun && !deps.tirionCall) {
     const provider = env.PROOFWATCH_TIRION_PROVIDER_PROFILE;
     if (provider === 'openai_compatible') {
@@ -98,9 +97,6 @@ function missingTokens(env: NodeJS.ProcessEnv, dryRun: boolean, deps: Partial<Sh
 }
 
 function tokenErrorMessage(missing: string[]): string {
-  if (missing.includes('GITHUB_TOKEN') && missing.includes('SONAR_TOKEN')) {
-    return 'Missing required environment variable(s): GITHUB_TOKEN, SONAR_TOKEN. Set them in your environment (never commit them).';
-  }
   return `Missing required environment variable(s): ${missing.join(', ')}. Set them in your environment (never commit them).`;
 }
 
@@ -132,14 +128,15 @@ export function buildCrewDeps(options: ShiftStartOptions, ctx: { rootDir: string
     runSuite: async (cwd) => runPytest({ cwd, pythonBin: env.PYTHON_BIN }),
     isCollectionError,
     ensureWorktree: async (issue, branch) => {
-      const repoDir = options.deps?.ensureTargetClone ? await options.deps.ensureTargetClone(targetDir, config.forkRepo) : targetDir;
+      const ensureTarget = options.deps?.ensureTargetClone ?? gitEnsureTargetClone;
+      const repoDir = await ensureTarget(targetDir, config.forkRepo);
       const worktreeDir = resolve(worktreesDir, `issue-${issue.number}`);
       await gitEnsureWorktree({ repoDir, worktreeDir, branch });
       return worktreeDir;
     },
     changedFiles: (cwd) => gitChangedFiles(cwd, 'HEAD'),
     commitAll: gitCommitAll,
-    pushBranch: gitPushBranch,
+    pushBranch: (cwd, branch) => gitPushBranch(cwd, branch, 'origin', { env }),
     diffStats: async (cwd) => {
       try {
         return await gitDiffStats(cwd, 'HEAD');
