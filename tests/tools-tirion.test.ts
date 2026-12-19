@@ -35,9 +35,11 @@ async function makeTempBinary(contents: string): Promise<string> {
   return file;
 }
 
+const noLocalTirion = { existsSync: () => false, homedir: () => '/home/tester', pathEnv: '/usr/bin:/bin' };
+
 describe('resolveTirionSettings', () => {
   it('uses config defaults when env is empty', () => {
-    expect(resolveTirionSettings(baseConfig, {})).toEqual({ binaryPath: 'tirion', model: 'gpt-5.4-mini' });
+    expect(resolveTirionSettings(baseConfig, {}, noLocalTirion)).toEqual({ binaryPath: 'tirion', model: 'gpt-5.4-mini' });
   });
 
   it('applies env overrides and ignores empty strings', () => {
@@ -58,8 +60,50 @@ describe('resolveTirionSettings', () => {
         PROOFWATCH_TIRION_BINARY: '   ',
         PROOFWATCH_TIRION_PROVIDER_PROFILE: '\t',
         PROOFWATCH_TIRION_MODEL: '\n'
-      })
+      }, noLocalTirion)
     ).toEqual({ binaryPath: 'tirion', providerProfile: 'config-profile', model: 'config-model' });
+  });
+
+  it('uses the user-local binary when it exists and tirion is not on PATH', () => {
+    const settings = resolveTirionSettings(baseConfig, {}, {
+      existsSync: (path) => path === '/home/tester/.local/bin/tirion',
+      homedir: () => '/home/tester',
+      pathEnv: '/usr/local/bin:/usr/bin:/bin'
+    });
+    expect(settings).toEqual({ binaryPath: '/home/tester/.local/bin/tirion', model: 'gpt-5.4-mini' });
+  });
+
+  it('prefers tirion on PATH over the user-local binary', () => {
+    const checked: string[] = [];
+    const settings = resolveTirionSettings(baseConfig, { PATH: '/opt/bin:/home/tester/.local/bin' }, {
+      existsSync: (path) => {
+        checked.push(path);
+        return true;
+      },
+      homedir: () => '/home/tester'
+    });
+    expect(settings.binaryPath).toBe('tirion');
+    expect(checked).toEqual(['/opt/bin/tirion']);
+    expect(resolveTirionSettings(baseConfig, {}, { isOnPath: (name) => name === 'tirion' }).binaryPath).toBe('tirion');
+  });
+
+  it('lets the env override win over the user-local binary', () => {
+    const settings = resolveTirionSettings(baseConfig, { PROOFWATCH_TIRION_BINARY: '/opt/custom/tirion' }, {
+      existsSync: () => true,
+      homedir: () => '/home/tester',
+      pathEnv: '/usr/bin'
+    });
+    expect(settings.binaryPath).toBe('/opt/custom/tirion');
+  });
+
+  it('falls back to tirion when neither PATH nor the user-local binary exists', () => {
+    expect(resolveTirionSettings(baseConfig, {}, noLocalTirion).binaryPath).toBe('tirion');
+    expect(
+      resolveTirionSettings(baseConfig, { PATH: ':/usr/bin:' }, {
+        existsSync: () => false,
+        homedir: () => '/home/tester'
+      }).binaryPath
+    ).toBe('tirion');
   });
 });
 
@@ -119,15 +163,36 @@ describe('parseTirionResult', () => {
     expect(result.finalText).toBe('ok');
   });
 
-  it('returns unparseable when stdout has no JSON', () => {
+  it('returns unparseable with the exit code and a stdout excerpt when stdout has no JSON', () => {
     expect(parseTirionResult('hello world', 2)).toMatchObject({
       ok: false,
       status: 'unparseable',
       finalText: '',
       costUsd: 0,
-      error: 'unparseable tirion output',
+      error: 'unparseable tirion output (exit 2): hello world',
       exitCode: 2
     });
+  });
+
+  it('prefers the stderr excerpt and redacts secrets in it', () => {
+    const bearerToken = ['sk', 'live', 'abc123'].join('-');
+    const githubPat = ['gith', 'ub_pat_', 'ABCdef456'].join('');
+    const shortToken = ['gh', 'p_', 'zzz789'].join('');
+    const stderr = `Authorization: Bearer ${bearerToken}\nleaked ${githubPat} and ${shortToken}\n`;
+    const error = parseTirionResult('not json', 3, stderr).error ?? '';
+    expect(error).toMatch(/^unparseable tirion output \(exit 3\): /);
+    expect(error).toContain('Bearer [redacted]');
+    expect(error).not.toContain(bearerToken);
+    expect(error).not.toContain(githubPat);
+    expect(error).not.toContain(shortToken);
+    expect(error).not.toContain('not json');
+  });
+
+  it('caps the failure excerpt at 500 characters', () => {
+    const error = parseTirionResult('', 5, 'e'.repeat(900)).error ?? '';
+    const excerpt = error.slice('unparseable tirion output (exit 5): '.length);
+    expect(excerpt).toHaveLength(500);
+    expect(excerpt).toBe('e'.repeat(500));
   });
 
   it('marks timeouts when exit code is 124 and output is empty', () => {
@@ -216,7 +281,20 @@ describe('runTirion', () => {
           throw new Error('binary missing');
         }
       })
-    ).resolves.toMatchObject({ ok: false, status: 'spawn_error', error: 'binary missing' });
+    ).resolves.toMatchObject({ ok: false, status: 'spawn_error', error: 'tirion spawn failed (exit 1): binary missing' });
+  });
+
+  it('redacts secrets from spawn errors', async () => {
+    const result = await runTirion({
+      prompt: 'fix it',
+      cwd: '/work',
+      spawnFn: async () => {
+        throw new Error('proxy rejected Bearer ghp_secretvalue for api key sk-live-999');
+      }
+    });
+
+    expect(result.error).toBe('tirion spawn failed (exit 1): proxy rejected Bearer [redacted] for api key [redacted]');
+    expect(result.finalText).toBe('');
   });
 
   it('rounds timeout up to the next second', async () => {
@@ -261,7 +339,22 @@ process.exit(2);
 `);
     const result = await runTirion({ prompt: 'fix it', cwd: process.cwd(), binaryPath: binary, timeoutMs: 1000 });
 
-    expect(result).toMatchObject({ ok: false, status: 'unparseable', error: 'unparseable tirion output', exitCode: 1 });
+    expect(result).toMatchObject({ ok: false, status: 'unparseable', exitCode: 1 });
+    expect(result.error).toMatch(/^unparseable tirion output \(exit 1\): \S+/);
+    expect(result.finalText).toBe('');
+  });
+
+  it('reports the exit code and a stderr excerpt from the real spawn path', async () => {
+    const binary = await makeTempBinary(`#!/usr/bin/env node
+process.stdout.write('still not json');
+process.stderr.write('tirion failed to plan the fix');
+process.exit(9);
+`);
+    const result = await runTirion({ prompt: 'fix it', cwd: process.cwd(), binaryPath: binary, timeoutMs: 1000 });
+
+    expect(result).toMatchObject({ ok: false, status: 'unparseable', exitCode: 9, costUsd: 0 });
+    expect(result.error).toBe('unparseable tirion output (exit 9): tirion failed to plan the fix');
+    expect(result.finalText).toBe('');
   });
 
   it('times out when the default spawn binary sleeps past the timeout', async () => {
@@ -277,6 +370,6 @@ setTimeout(() => {}, 2000);
     const result = await runTirion({ prompt: 'fix it', cwd: process.cwd(), binaryPath: '/definitely/not/a/real/tirion-binary', timeoutMs: 1000 });
 
     expect(result).toMatchObject({ ok: false, status: 'unparseable', exitCode: 0 });
-    expect(result.error).toBe('unparseable tirion output');
+    expect(result.error).toMatch(/^unparseable tirion output \(exit 0\)/);
   });
 });

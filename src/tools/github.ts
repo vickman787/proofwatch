@@ -105,6 +105,24 @@ function toPull(item: unknown): DraftPrResult | null {
   return number >= 0 && url ? { number, url, created: false } : null;
 }
 
+export interface OctokitRequestOptions {
+  request?: { headers: { authorization: string } };
+}
+
+/**
+ * Builds the Octokit constructor options for the fork client.
+ *
+ * Credential proxies that swap tokens often only rewrite an explicit
+ * `Authorization: Bearer <token>` header, so a present token becomes a Bearer
+ * request header instead of Octokit's `auth` option (which would emit
+ * `authorization: token <token>`). Without a token no auth or headers are set.
+ */
+export function buildOctokitOptions(token?: string | null): OctokitRequestOptions {
+  const value = token?.trim();
+  if (!value) return {};
+  return { request: { headers: { authorization: `Bearer ${value}` } } };
+}
+
 export class GithubFork {
   readonly owner: string;
   readonly repo: string;
@@ -116,7 +134,7 @@ export class GithubFork {
     this.repo = parsed.repo;
     this.client =
       options.client ??
-      new Octokit({ auth: options.token }) as unknown as GithubClientLike;
+      new Octokit(buildOctokitOptions(options.token)) as unknown as GithubClientLike;
   }
 
   assertAllowed(owner: string, repo: string): void {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { GithubFork, ForkGuardError, parseRepoSlug, type GithubClientLike } from '../src/tools/github.js';
+import { GithubFork, ForkGuardError, parseRepoSlug, buildOctokitOptions, type GithubClientLike } from '../src/tools/github.js';
 
 type Call = { method: string; params: Record<string, unknown> };
 
@@ -48,6 +48,32 @@ describe('parseRepoSlug', () => {
   it('rejects malformed slugs', () => {
     expect(() => parseRepoSlug('oops')).toThrow(ForkGuardError);
     expect(() => parseRepoSlug('owner/ repo')).toThrow(ForkGuardError);
+  });
+});
+
+describe('buildOctokitOptions', () => {
+  it('uses an explicit bearer header and no auth option when a token is present', () => {
+    const options = buildOctokitOptions('ghp_secrettoken');
+    expect(options).toEqual({ request: { headers: { authorization: 'Bearer ghp_secrettoken' } } });
+    expect(options).not.toHaveProperty('auth');
+    expect(JSON.stringify(options)).not.toContain('"auth"');
+  });
+
+  it('sets no auth and no authorization header when no token is present', () => {
+    for (const token of [undefined, null, '', '   ']) {
+      const options = buildOctokitOptions(token);
+      expect(options).toEqual({});
+      expect(options.request?.headers.authorization).toBeUndefined();
+    }
+  });
+
+  it('constructs the fork client with bearer options and leaves the fork guard unchanged', () => {
+    const fork = new GithubFork({ forkRepo: 'Acme/Proofwatch', token: 'ghp_secrettoken' });
+    expect(fork.owner).toBe('Acme');
+    expect(fork.repo).toBe('Proofwatch');
+    expect(() => fork.assertAllowed('acme', 'proofwatch')).not.toThrow();
+    expect(() => fork.assertAllowed('upstream', 'proofwatch')).toThrow(ForkGuardError);
+    expect(() => new GithubFork({ forkRepo: 'Acme/Proofwatch' })).not.toThrow();
   });
 });
 

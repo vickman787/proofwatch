@@ -1,4 +1,7 @@
 import { execa } from 'execa';
+import { existsSync as defaultExistsSync } from 'node:fs';
+import { homedir as defaultHomedir } from 'node:os';
+import { delimiter, join } from 'node:path';
 import type { ProofwatchConfig } from '../config.js';
 
 export interface TirionSpawnResult {
@@ -76,14 +79,34 @@ function readUsageNumber(json: TirionResultJson | undefined, field: 'estimated_u
   return asNumber(session?.[field]) ?? asNumber(turn?.[field]) ?? 0;
 }
 
-export function parseTirionResult(stdout: string, exitCode: number): TirionRunResult {
+export const TIRION_ERROR_EXCERPT_LIMIT = 500;
+
+const BEARER_TOKEN_PATTERN = /Bearer\s+\S+/gi;
+const API_KEY_PATTERN = /(sk-|github_pat_|ghp_)[A-Za-z0-9_-]+/g;
+
+/** Strips credential-shaped strings from tirion failure output before it reaches the ledger. */
+export function redactTirionSecrets(text: string): string {
+  return text.replace(BEARER_TOKEN_PATTERN, 'Bearer [redacted]').replace(API_KEY_PATTERN, '[redacted]');
+}
+
+function tirionErrorExcerpt(stderr: string, stdout: string): string {
+  const source = stderr.trim().length > 0 ? stderr : stdout;
+  return redactTirionSecrets(source).trim().slice(0, TIRION_ERROR_EXCERPT_LIMIT);
+}
+
+function buildTirionFailure(summary: string, exitCode: number, stderr: string, stdout: string): string {
+  const excerpt = tirionErrorExcerpt(stderr, stdout);
+  return excerpt ? `${summary} (exit ${exitCode}): ${excerpt}` : `${summary} (exit ${exitCode})`;
+}
+
+export function parseTirionResult(stdout: string, exitCode: number, stderr = ''): TirionRunResult {
   const json = parseJsonFromStdout(stdout);
   if (!json) {
     return {
       ok: false,
       status: exitCode === 124 ? 'timeout' : 'unparseable',
       finalText: '',
-      error: 'unparseable tirion output',
+      error: buildTirionFailure('unparseable tirion output', exitCode, stderr, stdout),
       costUsd: 0,
       inputTokens: 0,
       outputTokens: 0,
@@ -115,8 +138,50 @@ export function parseTirionResult(stdout: string, exitCode: number): TirionRunRe
   };
 }
 
-export function resolveTirionSettings(config: ProofwatchConfig, env: NodeJS.ProcessEnv): { binaryPath: string; providerProfile?: string; model: string } {
-  const binaryPath = env.PROOFWATCH_TIRION_BINARY?.trim() || 'tirion';
+export interface TirionSettingsOptions {
+  /** Injectable filesystem probe, used for the PATH scan and the home fallback. */
+  existsSync?: (path: string) => boolean;
+  /** Injectable home directory lookup. */
+  homedir?: () => string;
+  /** Explicit PATH value to scan instead of `env.PATH`. */
+  pathEnv?: string;
+  /** Full override for the PATH lookup. */
+  isOnPath?: (name: string) => boolean;
+}
+
+const TIRION_BINARY_NAME = 'tirion';
+
+function isTirionOnPath(env: NodeJS.ProcessEnv, options: TirionSettingsOptions): boolean {
+  if (options.isOnPath) return options.isOnPath(TIRION_BINARY_NAME);
+  const exists = options.existsSync ?? defaultExistsSync;
+  const pathEnv = options.pathEnv ?? env.PATH ?? process.env.PATH ?? '';
+  return pathEnv
+    .split(delimiter)
+    .map((entry) => entry.trim())
+    .filter((entry) => entry.length > 0)
+    .some((entry) => exists(join(entry, TIRION_BINARY_NAME)));
+}
+
+/**
+ * Resolves the tirion executable: the env override wins, then a tirion already on
+ * PATH, then the user-local install at `~/.local/bin/tirion`, then bare `tirion`.
+ */
+export function resolveTirionBinaryPath(env: NodeJS.ProcessEnv, options: TirionSettingsOptions = {}): string {
+  const override = env.PROOFWATCH_TIRION_BINARY?.trim();
+  if (override) return override;
+  if (isTirionOnPath(env, options)) return TIRION_BINARY_NAME;
+  const exists = options.existsSync ?? defaultExistsSync;
+  const homedir = options.homedir ?? defaultHomedir;
+  const homeBinary = join(homedir(), '.local', 'bin', TIRION_BINARY_NAME);
+  return exists(homeBinary) ? homeBinary : TIRION_BINARY_NAME;
+}
+
+export function resolveTirionSettings(
+  config: ProofwatchConfig,
+  env: NodeJS.ProcessEnv,
+  options: TirionSettingsOptions = {}
+): { binaryPath: string; providerProfile?: string; model: string } {
+  const binaryPath = resolveTirionBinaryPath(env, options);
   const providerProfile = env.PROOFWATCH_TIRION_PROVIDER_PROFILE?.trim() || config.tirionProviderProfile;
   const model = env.PROOFWATCH_TIRION_MODEL?.trim() || config.tirionModel;
   return { binaryPath, providerProfile: providerProfile || undefined, model };
@@ -168,17 +233,18 @@ export async function runTirion(options: TirionRunOptions): Promise<TirionRunRes
       env: { ...process.env, ...options.env },
       timeoutMs
     });
-    const parsed = parseTirionResult(result.stdout, result.exitCode);
+    const parsed = parseTirionResult(result.stdout, result.exitCode, result.stderr);
     if (parsed.status === 'unparseable' && result.exitCode === timedOutExitCode) {
       parsed.status = 'timeout';
     }
     return parsed;
   } catch (error: unknown) {
+    const message = error instanceof Error ? error.message : 'tirion spawn error';
     return {
       ok: false,
       status: 'spawn_error',
       finalText: '',
-      error: error instanceof Error ? error.message : 'tirion spawn error',
+      error: buildTirionFailure('tirion spawn failed', 1, message, ''),
       costUsd: 0,
       inputTokens: 0,
       outputTokens: 0,
