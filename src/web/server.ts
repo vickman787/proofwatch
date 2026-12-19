@@ -107,8 +107,22 @@ export async function startDashboard(options: DashboardOptions): Promise<{ serve
   const server = createDashboardServer(options);
   const host = options.host ?? '127.0.0.1';
   const port = options.port ?? 4173;
-  await new Promise<void>((resolve) => server.listen(port, host, resolve));
-  return { server, url: `http://${host}:${port}` };
+  await new Promise<void>((resolve, reject) => {
+    const onError = (error: Error): void => {
+      server.off('listening', onListening);
+      reject(error);
+    };
+    const onListening = (): void => {
+      server.off('error', onError);
+      resolve();
+    };
+    server.once('error', onError);
+    server.once('listening', onListening);
+    server.listen(port, host);
+  });
+  const address = server.address();
+  const boundPort = address !== null && typeof address === 'object' ? address.port : port;
+  return { server, url: `http://${host}:${boundPort}` };
 }
 
 export function dashboardOptionsFromEnv(env: NodeJS.ProcessEnv, base: Pick<DashboardOptions, 'ledgerDir' | 'logDir' | 'demoDir' | 'spendCapUsd' | 'port' | 'host' | 'onPlugTest'>): DashboardOptions {
