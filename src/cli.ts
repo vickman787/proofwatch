@@ -12,13 +12,14 @@ export interface CliIo {
   err: (line: string) => void;
 }
 
-export const USAGE = `proofwatch shift start [--dry-run] [--max-issues <n>] [--issue <n>] [--recheck-minutes <n>]
+export const USAGE = `proofwatch shift start [--dry-run] [--max-issues <n>] [--issue <n>] [--retry] [--recheck-minutes <n>]
 proofwatch shift resume|status|report|plug-test
 proofwatch --help
 
 Spend cap is configured in proofwatch.config.json.
 plug-test runs the fixture kill/resume evidence check.
---recheck-minutes: after queue empties, re-run ready branch suites every n minutes until report time.`;
+--recheck-minutes: after queue empties, re-run ready branch suites every n minutes until report time.
+--retry: retry issues marked needs_human instead of skipping them.`;
 
 export async function runCli(argv: string[], io: CliIo, configPath = 'proofwatch.config.json', options?: { startDeps?: Partial<ShiftRuntimeDeps>; env?: NodeJS.ProcessEnv }): Promise<number> {
   if (argv.length === 0 || argv[0] === '--help' || argv[0] === 'help') {
@@ -64,6 +65,7 @@ export async function runCli(argv: string[], io: CliIo, configPath = 'proofwatch
         dryRun: startArgs.dryRun,
         maxIssues: startArgs.maxIssues,
         issue: startArgs.issue,
+        retry: startArgs.retry,
         recheckIntervalMs: startArgs.recheckIntervalMs,
         recheckUntilMs: startArgs.recheckIntervalMs ? nextReportTimeMs(config.reportBy, startedAt) : undefined
       });

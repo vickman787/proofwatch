@@ -56,6 +56,12 @@ describe('parseStartArgs', () => {
     expect(() => parseStartArgs(['--bogus'])).toThrow('Unknown flag: --bogus');
   });
 
+  it('parses --retry', () => {
+    expect(parseStartArgs(['--retry'])).toEqual({ retry: true });
+    expect(parseStartArgs(['--retry', '--issue', '4'])).toEqual({ retry: true, issue: 4 });
+    expect(() => parseStartArgs(['--retry=1'])).toThrow('Unknown flag: --retry=1');
+  });
+
   it('parses --recheck-minutes into an interval', () => {
     expect(parseStartArgs(['--recheck-minutes', '45'])).toEqual({ recheckIntervalMs: 45 * 60000 });
     expect(parseStartArgs(['--dry-run', '--recheck-minutes', '1'])).toEqual({ dryRun: true, recheckIntervalMs: 60000 });
@@ -216,6 +222,36 @@ describe('runShiftStart', () => {
     const shift = JSON.parse(await readFile(join(dir, '.proofwatch/shift.json'), 'utf8'));
     expect(shift.resumes).toBe(1);
     expect(result.shiftId).toMatch(/^shift-/);
+  });
+
+  it('passes retry to the pipeline only when the flag is set', async () => {
+    const { dir, configPath } = await tempRoot();
+    const config = JSON.parse(await readFile(configPath, 'utf8'));
+    const github = { listBugIssues: vi.fn().mockResolvedValue([bugIssue({ number: 1, title: 'bug one' })]), findOrCreateDraftPr: vi.fn(), createReportIssue: vi.fn().mockResolvedValue({ number: 99, url: 'https://example.test/issues/99' }) };
+    const processIssue = vi.fn(async (_deps: unknown, _issue: BugIssue, pipeline: { retry?: boolean }): Promise<PipelineResult> => ({ ledger: newLedger(1, 'bug one'), outcome: 'pr_ready' }));
+    const runDurably = vi.fn(async (stages: any) => { await stages.scout(); await stages.processQueue(); return stages.report(); });
+
+    await runShiftStart({ config, env: { GITHUB_TOKEN: 'x', OPENAI_API_KEY: 'z' }, out: () => undefined, rootDir: dir, retry: true, deps: { github, processIssue, runDurably } });
+    await runShiftStart({ config, env: { GITHUB_TOKEN: 'x', OPENAI_API_KEY: 'z' }, out: () => undefined, rootDir: dir, deps: { github, processIssue, runDurably } });
+
+    expect(processIssue.mock.calls[0][2].retry).toBe(true);
+    expect(processIssue.mock.calls[1][2].retry).toBeUndefined();
+  });
+
+  it('pushes through the GitHub API when a token is set and through git otherwise', async () => {
+    const { dir, configPath } = await tempRoot();
+    const config = JSON.parse(await readFile(configPath, 'utf8'));
+    const pushWorktreeBranch = vi.fn(async () => ({ branch: 'proofwatch/issue-1', sha: 'sha-1' }));
+    const github = { listBugIssues: vi.fn().mockResolvedValue([]), findOrCreateDraftPr: vi.fn(), createReportIssue: vi.fn(), pushWorktreeBranch };
+    const ctx = { rootDir: dir, shiftPath: join(dir, '.proofwatch', 'shift.json'), shiftState: { spentUsd: 0, queue: Promise.resolve() } };
+
+    const withToken = buildCrewDeps({ config, env: { GITHUB_TOKEN: 'x' }, deps: { github } }, ctx);
+    await withToken.pushBranch('/work/tree', 'proofwatch/issue-1');
+    expect(pushWorktreeBranch).toHaveBeenCalledWith('/work/tree', 'proofwatch/issue-1');
+
+    const withoutToken = buildCrewDeps({ config, env: {}, deps: { github } }, ctx);
+    await expect(withoutToken.pushBranch(dir, 'proofwatch/issue-1')).rejects.toThrow(/git push failed/);
+    expect(pushWorktreeBranch).toHaveBeenCalledTimes(1);
   });
 });
 

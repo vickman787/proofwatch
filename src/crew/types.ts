@@ -35,6 +35,7 @@ export interface PipelineConfig {
   spendCapUsd: number;
   maxReproAttempts?: number;
   maxFixAttempts?: number;
+  retry?: boolean;
 }
 
 export type PipelineOutcome = 'pr_ready' | 'not_reproducible' | 'needs_human' | 'skipped_terminal';

@@ -1,7 +1,7 @@
 import type { BugIssue } from '../tools/github.js';
 import { branchNameForIssue } from '../tools/git.js';
 import type { CrewDeps, PipelineConfig, PipelineResult, TirionCallResult } from './types.js';
-import { isTerminal, loadLedger, markNeedsHuman, newLedger, recordAttempt, transition, withOutputs, type IssueLedger } from '../ledger/ledger.js';
+import { isTerminal, loadLedger, markNeedsHuman, newLedger, recordAttempt, resetForRetry, transition, withOutputs, type IssueLedger } from '../ledger/ledger.js';
 
 const DEFAULT_MAX_REPRO_ATTEMPTS = 2;
 const DEFAULT_MAX_FIX_ATTEMPTS = 3;
@@ -114,6 +114,13 @@ async function persist(deps: CrewDeps, ledger: IssueLedger): Promise<IssueLedger
 export async function processIssue(deps: CrewDeps, issue: BugIssue, config: PipelineConfig): Promise<PipelineResult> {
   let ledger = (await deps.loadLedger(issue.number)) ?? newLedger(issue.number, issue.title);
   await persist(deps, ledger);
+
+  // --retry reopens a needs_human issue instead of skipping it: a verified fix resumes at
+  // fix_verified_green, anything else starts over. Without it a terminal ledger is left alone.
+  if (config.retry && ledger.state === 'needs_human') {
+    ledger = resetForRetry(ledger);
+    await persist(deps, ledger);
+  }
 
   if (isTerminal(ledger.state)) {
     await deps.log({ actor: 'omega', issue: issue.number, event: 'skip_terminal', cp: ledger.checkpoint, detail: { state: ledger.state } });

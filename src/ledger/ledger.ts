@@ -191,6 +191,39 @@ export function markNeedsHuman(ledger: IssueLedger, reason: string, now = new Da
   return next;
 }
 
+/**
+ * Reopens a needs_human issue for a retry: a fix that already verified green resumes at
+ * fix_verified_green, anything else starts over from queued. Only the fix attempt budget is
+ * cleared, and the history entry records that this reopen was a retry.
+ */
+export function resetForRetry(ledger: IssueLedger, now = new Date()): IssueLedger {
+  if (ledger.state !== 'needs_human') {
+    throw new Error(`Cannot retry issue ${ledger.issueNumber} from ${ledger.state}`);
+  }
+  const verified = Boolean(ledger.outputs.testPath && ledger.outputs.passingOutput);
+  const next = cloneLedger(ledger);
+  next.state = verified ? 'fix_verified_green' : 'queued';
+  next.attempts = { ...next.attempts, fix: 0 };
+  next.checkpoint += 1;
+  next.updatedAt = iso(now);
+  delete next.needsHumanReason;
+  next.history.push({
+    checkpoint: next.checkpoint,
+    step: 'retry',
+    state: next.state,
+    startedAt: next.updatedAt,
+    finishedAt: next.updatedAt,
+    attempt: currentAttempt(next, next.state),
+    detail: {
+      retry: true,
+      from: ledger.state,
+      to: next.state,
+      ...(ledger.needsHumanReason ? { reason: ledger.needsHumanReason } : {})
+    }
+  });
+  return next;
+}
+
 async function fsyncDir(path: string): Promise<void> {
   try {
     const handle = await open(path, 'r');

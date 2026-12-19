@@ -16,7 +16,7 @@ import { isTerminal, markNeedsHuman, newLedger, loadLedger as loadLedgerFile, li
 import { RunLog, type LogActor } from '../ledger/log.js';
 
 export interface ShiftRuntimeDeps {
-  github: { listBugIssues(label?: string): Promise<BugIssue[]>; findOrCreateDraftPr(o: { branch: string; title: string; body: string; base?: string }): Promise<DraftPrResult>; createReportIssue(o: { title: string; body: string }): Promise<{ number: number; url: string }> };
+  github: { listBugIssues(label?: string): Promise<BugIssue[]>; findOrCreateDraftPr(o: { branch: string; title: string; body: string; base?: string }): Promise<DraftPrResult>; createReportIssue(o: { title: string; body: string }): Promise<{ number: number; url: string }>; pushWorktreeBranch?(worktreeDir: string, branch: string): Promise<{ branch: string; sha: string }> };
   processIssue: typeof import('../crew/pipeline.js').processIssue;
   runDurably: typeof runShiftDurably;
   tirionCall?: CrewDeps['tirion'];
@@ -34,14 +34,24 @@ export interface ShiftStartOptions {
   maxIssues?: number;
   issue?: number;
   rootDir?: string;
+  retry?: boolean;
   deps?: Partial<ShiftRuntimeDeps>;
 }
 
-export function parseStartArgs(args: string[]): { maxIssues?: number; dryRun?: boolean; issue?: number; recheckIntervalMs?: number } {
-  const result: { maxIssues?: number; dryRun?: boolean; issue?: number; recheckIntervalMs?: number } = {};
+export interface StartArgs {
+  maxIssues?: number;
+  dryRun?: boolean;
+  issue?: number;
+  recheckIntervalMs?: number;
+  retry?: boolean;
+}
+
+export function parseStartArgs(args: string[]): StartArgs {
+  const result: StartArgs = {};
   for (let i = 0; i < args.length; i += 1) {
     const arg = args[i];
     if (arg === '--dry-run') { result.dryRun = true; continue; }
+    if (arg === '--retry') { result.retry = true; continue; }
     if (arg === '--max-issues' || arg === '--issue' || arg === '--recheck-minutes') {
       const value = args[i + 1];
       if (!value || value.startsWith('--')) throw new Error(`Missing value for ${arg}`);
@@ -154,7 +164,16 @@ export function buildCrewDeps(options: ShiftStartOptions, ctx: { rootDir: string
     },
     changedFiles: (cwd) => gitChangedFiles(cwd, 'HEAD'),
     commitAll: gitCommitAll,
-    pushBranch: (cwd, branch) => gitPushBranch(cwd, branch, 'origin', { env }),
+    pushBranch: async (cwd, branch) => {
+      // A git https push cannot carry a vault-surrogate bearer token, so a token is pushed
+      // through the GitHub Git Data API instead; without one the plain git push still runs.
+      const pushWorktree = github.pushWorktreeBranch;
+      if (env.GITHUB_TOKEN && pushWorktree) {
+        await pushWorktree.call(github, cwd, branch);
+        return;
+      }
+      await gitPushBranch(cwd, branch, 'origin', { env });
+    },
     diffStats: async (cwd) => {
       try {
         return await gitDiffStats(cwd, 'HEAD');
@@ -225,7 +244,7 @@ export async function runShiftStart(options: ShiftStartOptions): Promise<{ shift
       queueRan = true;
       for (const item of ranked) {
         try {
-          const result = await processIssue(crewDeps, item.issue, { spendCapUsd: options.config.spendCapUsd, maxReproAttempts: options.config.maxIssuesPerNight });
+          const result = await processIssue(crewDeps, item.issue, { spendCapUsd: options.config.spendCapUsd, maxReproAttempts: options.config.maxIssuesPerNight, retry: options.retry });
           results.push(result);
           out(`#${item.issue.number} ${result.outcome}`);
         } catch (error) {

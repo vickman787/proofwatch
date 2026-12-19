@@ -1,5 +1,8 @@
-import { describe, expect, it } from 'vitest';
-import { GithubFork, ForkGuardError, parseRepoSlug, type FetchFn } from '../src/tools/github.js';
+import { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import { GithubFork, ForkGuardError, parseRepoSlug, type FetchFn, type GitExec } from '../src/tools/github.js';
 
 type RecordedCall = { url: string; method: string; headers: Record<string, string>; body?: string };
 
@@ -269,5 +272,254 @@ describe('GithubFork error handling', () => {
     expect(message).toContain('POST /repos/Acme/Proofwatch/issues');
     expect(message).toContain('network down');
     expect(message).not.toContain('ghp_secret_token');
+  });
+});
+
+describe('GithubFork.pushWorktreeBranch', () => {
+  const worktrees: string[] = [];
+
+  afterEach(async () => {
+    await Promise.all(worktrees.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
+  });
+
+  const diffText = ['M\tsrc/mod.py', 'A\tnew.txt', 'A\tscript.sh', 'D\tgone.txt', 'R100\told.txt\trenamed.txt'].join('\n');
+
+  async function fixture(): Promise<string> {
+    const dir = await mkdtemp(join(tmpdir(), 'proofwatch-gh-push-'));
+    worktrees.push(dir);
+    await mkdir(join(dir, 'src'), { recursive: true });
+    await writeFile(join(dir, 'src/mod.py'), 'fixed\n');
+    await writeFile(join(dir, 'new.txt'), 'hello\n');
+    await writeFile(join(dir, 'script.sh'), '#!/bin/sh\n');
+    await chmod(join(dir, 'script.sh'), 0o755);
+    await writeFile(join(dir, 'renamed.txt'), 'renamed\n');
+    return dir;
+  }
+
+  function makeExec(handler: (args: string[], cwd: string) => { stdout?: string; stderr?: string; exitCode?: number }) {
+    const calls: string[][] = [];
+    const exec: GitExec = async (args, cwd) => {
+      calls.push(args);
+      const reply = handler(args, cwd);
+      return { stdout: reply.stdout ?? '', stderr: reply.stderr ?? '', exitCode: reply.exitCode ?? 0 };
+    };
+    return { exec, calls };
+  }
+
+  function gitExec(options: { master?: boolean; main?: boolean; head?: string; diff?: string; diffExitCode?: number; diffStderr?: string; message?: string } = {}) {
+    return makeExec((args) => {
+      if (args[0] === 'merge-base') {
+        const ref = args[2];
+        if (ref === 'origin/master') return options.master ? { stdout: 'master-base-sha\n' } : { exitCode: 1, stderr: 'fatal: Not a valid object name origin/master' };
+        if (ref === 'origin/main') return options.main ? { stdout: 'main-base-sha\n' } : { exitCode: 1, stderr: 'fatal: Not a valid object name origin/main' };
+      }
+      if (args.includes('diff')) return { stdout: options.diff ?? diffText, stderr: options.diffStderr ?? '', exitCode: options.diffExitCode ?? 0 };
+      if (args[0] === 'rev-parse') return options.head ? { stdout: `${options.head}\n` } : { exitCode: 1, stderr: 'fatal: ambiguous argument HEAD~1' };
+      if (args[0] === 'log') return { stdout: options.message ?? 'proofwatch: fix #7 title\n' };
+      return { exitCode: 1, stderr: `unexpected git ${args.join(' ')}` };
+    });
+  }
+
+  function pushHandler(overrides: { master?: Reply; main?: Reply; commit?: Reply; blobs?: Reply; trees?: Reply; newCommit?: Reply; refs?: Reply; existingRef?: Reply; patch?: Reply } = {}) {
+    let blobs = 0;
+    return (call: RecordedCall): Reply => {
+      const path = url(call).pathname;
+      if (call.method === 'GET' && path.endsWith('/git/ref/heads/master')) return overrides.master ?? { status: 404, body: { message: 'Not Found' } };
+      if (call.method === 'GET' && path.endsWith('/git/ref/heads/main')) return overrides.main ?? { body: { object: { sha: 'base-sha' } } };
+      if (call.method === 'GET' && path.includes('/git/ref/heads/')) return overrides.existingRef ?? { body: { object: { sha: 'old-sha' } } };
+      if (call.method === 'GET' && path.includes('/git/commits/')) return overrides.commit ?? { body: { tree: { sha: 'base-tree' } } };
+      if (call.method === 'POST' && path.endsWith('/git/blobs')) {
+        blobs += 1;
+        return overrides.blobs ?? { body: { sha: `blob-${blobs}` } };
+      }
+      if (call.method === 'POST' && path.endsWith('/git/trees')) return overrides.trees ?? { body: { sha: 'new-tree' } };
+      if (call.method === 'POST' && path.endsWith('/git/commits')) return overrides.newCommit ?? { body: { sha: 'new-commit' } };
+      if (call.method === 'POST' && path.endsWith('/git/refs')) return overrides.refs ?? { status: 201, body: { ref: 'refs/heads/x' } };
+      if (call.method === 'PATCH' && path.includes('/git/refs/heads/')) return overrides.patch ?? { body: { ref: 'refs/heads/x' } };
+      throw new Error(`unexpected ${call.method} ${path}`);
+    };
+  }
+
+  it('rebuilds the branch as blobs, a tree, a commit and a ref over the REST API', async () => {
+    const dir = await fixture();
+    const { fetchFn, calls } = makeFetch(pushHandler());
+    const fork = new GithubFork({ forkRepo: 'Acme/Proofwatch', token: 'ghp_secret', fetchFn, exec: gitExec({ main: true }).exec });
+
+    const result = await fork.pushWorktreeBranch(dir, 'proofwatch/issue-7');
+
+    expect(result).toEqual({ branch: 'proofwatch/issue-7', sha: 'new-commit' });
+    expect(calls.map((call) => `${call.method} ${url(call).pathname.slice('/repos/Acme/Proofwatch'.length)}`)).toEqual([
+      'GET /git/ref/heads/master',
+      'GET /git/ref/heads/main',
+      'GET /git/commits/base-sha',
+      'POST /git/blobs',
+      'POST /git/blobs',
+      'POST /git/blobs',
+      'POST /git/blobs',
+      'POST /git/trees',
+      'POST /git/commits',
+      'POST /git/refs'
+    ]);
+
+    const blobs = calls.filter((call) => url(call).pathname.endsWith('/git/blobs'));
+    expect(blobs.map((call) => Buffer.from(JSON.parse(call.body ?? '{}').content, 'base64').toString('utf8'))).toEqual(['fixed\n', 'hello\n', '#!/bin/sh\n', 'renamed\n']);
+    for (const call of blobs) {
+      expect(JSON.parse(call.body ?? '{}').encoding).toBe('base64');
+      expect(call.headers.authorization).toBe('Bearer ghp_secret');
+    }
+
+    const tree = calls.find((call) => call.method === 'POST' && url(call).pathname.endsWith('/git/trees'));
+    expect(JSON.parse(tree?.body ?? '{}')).toEqual({
+      base_tree: 'base-tree',
+      tree: [
+        { path: 'src/mod.py', mode: '100644', type: 'blob', sha: 'blob-1' },
+        { path: 'new.txt', mode: '100644', type: 'blob', sha: 'blob-2' },
+        { path: 'script.sh', mode: '100755', type: 'blob', sha: 'blob-3' },
+        { path: 'gone.txt', mode: '100644', type: 'blob', sha: null },
+        { path: 'old.txt', mode: '100644', type: 'blob', sha: null },
+        { path: 'renamed.txt', mode: '100644', type: 'blob', sha: 'blob-4' }
+      ]
+    });
+
+    const commit = calls.find((call) => call.method === 'POST' && url(call).pathname.endsWith('/git/commits'));
+    expect(JSON.parse(commit?.body ?? '{}')).toEqual({
+      message: 'proofwatch: fix #7 title',
+      author: { name: 'Proofwatch', email: 'proofwatch@verdiktlabs.site' },
+      committer: { name: 'Proofwatch', email: 'proofwatch@verdiktlabs.site' },
+      tree: 'new-tree',
+      parents: ['base-sha']
+    });
+
+    const ref = calls.find((call) => call.method === 'POST' && url(call).pathname.endsWith('/git/refs'));
+    expect(JSON.parse(ref?.body ?? '{}')).toEqual({ ref: 'refs/heads/proofwatch/issue-7', sha: 'new-commit' });
+  });
+
+  it('uses master when the fork has one and never falls back to main', async () => {
+    const dir = await fixture();
+    const { exec, calls: gitCalls } = gitExec({ master: true });
+    const { fetchFn, calls } = makeFetch(pushHandler({ master: { body: { object: { sha: 'master-base-sha' } } } }));
+    const fork = new GithubFork({ forkRepo: 'Acme/Proofwatch', fetchFn, exec });
+
+    await expect(fork.pushWorktreeBranch(dir, 'proofwatch/issue-8')).resolves.toEqual({ branch: 'proofwatch/issue-8', sha: 'new-commit' });
+
+    expect(calls.some((call) => url(call).pathname.endsWith('/git/ref/heads/main'))).toBe(false);
+    expect(calls[1].url).toContain('/git/commits/master-base-sha');
+    expect(gitCalls.filter((args) => args[0] === 'merge-base').map((args) => args[2])).toEqual(['origin/master']);
+    expect(calls.filter((call) => call.method === 'GET')).toHaveLength(2);
+    expect(calls.filter((call) => call.method === 'POST')).toHaveLength(7);
+  });
+
+  it('falls back to HEAD~1 when neither origin/master nor origin/main resolves locally', async () => {
+    const dir = await fixture();
+    const { exec, calls: gitCalls } = gitExec({ head: 'parent-sha' });
+    const { fetchFn, calls } = makeFetch(pushHandler());
+    const fork = new GithubFork({ forkRepo: 'Acme/Proofwatch', fetchFn, exec });
+
+    await fork.pushWorktreeBranch(dir, 'proofwatch/issue-9');
+
+    expect(gitCalls.find((args) => args.includes('diff'))?.at(-1)).toBe('parent-sha');
+    expect(JSON.parse(calls.find((call) => call.method === 'POST' && url(call).pathname.endsWith('/git/commits'))?.body ?? '{}').parents).toEqual(['base-sha']);
+  });
+
+  it('carries binary content through base64 without mangling it', async () => {
+    const bytes = Buffer.from([0, 255, 1, 254, 10, 0]);
+    const dir = await fixture();
+    await writeFile(join(dir, 'blob.bin'), bytes);
+    const { fetchFn, calls } = makeFetch(pushHandler());
+    const fork = new GithubFork({ forkRepo: 'Acme/Proofwatch', fetchFn, exec: gitExec({ main: true, diff: 'M\tblob.bin' }).exec });
+
+    await fork.pushWorktreeBranch(dir, 'proofwatch/issue-10');
+
+    const blob = calls.find((call) => url(call).pathname.endsWith('/git/blobs'));
+    expect(Buffer.from(JSON.parse(blob?.body ?? '{}').content, 'base64')).toEqual(bytes);
+  });
+
+  it('treats an existing ref at the same commit as done', async () => {
+    const dir = await fixture();
+    const { fetchFn, calls } = makeFetch(pushHandler({
+      refs: { status: 422, body: { message: 'Reference already exists' } },
+      existingRef: { body: { object: { sha: 'new-commit' } } }
+    }));
+    const fork = new GithubFork({ forkRepo: 'Acme/Proofwatch', fetchFn, exec: gitExec({ main: true }).exec });
+
+    await expect(fork.pushWorktreeBranch(dir, 'proofwatch/issue-11')).resolves.toEqual({ branch: 'proofwatch/issue-11', sha: 'new-commit' });
+
+    expect(calls.some((call) => call.method === 'PATCH')).toBe(false);
+    expect(url(calls.at(-1)!).pathname).toBe('/repos/Acme/Proofwatch/git/ref/heads/proofwatch/issue-11');
+  });
+
+  it('force-updates a proofwatch branch that already points elsewhere', async () => {
+    const dir = await fixture();
+    const { fetchFn, calls } = makeFetch(pushHandler({
+      refs: { status: 422, body: { message: 'Reference already exists' } },
+      existingRef: { body: { object: { sha: 'old-commit' } } }
+    }));
+    const fork = new GithubFork({ forkRepo: 'Acme/Proofwatch', fetchFn, exec: gitExec({ main: true }).exec });
+
+    await expect(fork.pushWorktreeBranch(dir, 'proofwatch/issue-12')).resolves.toEqual({ branch: 'proofwatch/issue-12', sha: 'new-commit' });
+
+    const patch = calls.find((call) => call.method === 'PATCH');
+    expect(url(patch!).pathname).toBe('/repos/Acme/Proofwatch/git/refs/heads/proofwatch/issue-12');
+    expect(JSON.parse(patch?.body ?? '{}')).toEqual({ sha: 'new-commit', force: true });
+  });
+
+  it('refuses to force-update a branch that is not a proofwatch branch', async () => {
+    const dir = await fixture();
+    const { fetchFn, calls } = makeFetch(pushHandler({
+      refs: { status: 422, body: { message: 'Reference already exists' } },
+      existingRef: { body: { object: { sha: 'old-commit' } } }
+    }));
+    const fork = new GithubFork({ forkRepo: 'Acme/Proofwatch', fetchFn, exec: gitExec({ main: true }).exec });
+
+    await expect(fork.pushWorktreeBranch(dir, 'feature/fix')).rejects.toThrow(/Refusing to force-update feature\/fix/);
+    expect(calls.some((call) => call.method === 'PATCH')).toBe(false);
+  });
+
+  it('refuses to push when the worktree has no changes', async () => {
+    const dir = await fixture();
+    const { fetchFn, calls } = makeFetch(pushHandler());
+    const fork = new GithubFork({ forkRepo: 'Acme/Proofwatch', fetchFn, exec: gitExec({ main: true, diff: '' }).exec });
+
+    await expect(fork.pushWorktreeBranch(dir, 'proofwatch/issue-13')).rejects.toThrow(/No changes to push for proofwatch\/issue-13/);
+    expect(calls).toHaveLength(0);
+  });
+
+  it('reports a local git diff failure without leaking the token', async () => {
+    const dir = await fixture();
+    const { fetchFn } = makeFetch(pushHandler());
+    const fork = new GithubFork({
+      forkRepo: 'Acme/Proofwatch',
+      token: 'ghp_secret',
+      fetchFn,
+      exec: gitExec({ main: true, diffExitCode: 1, diffStderr: 'fatal: ghp_secret denied' }).exec
+    });
+
+    const error = await fork.pushWorktreeBranch(dir, 'proofwatch/issue-14').catch((thrown: Error) => thrown);
+    expect((error as Error).message).toMatch(/git diff failed/);
+    expect((error as Error).message).not.toContain('ghp_secret');
+  });
+
+  it('rejects responses that omit the blob, tree, or commit sha', async () => {
+    const dir = await fixture();
+    const cases: Array<{ overrides: Parameters<typeof pushHandler>[0]; pattern: RegExp }> = [
+      { overrides: { blobs: { body: {} } }, pattern: /no blob sha/ },
+      { overrides: { trees: { body: {} } }, pattern: /no tree sha/ },
+      { overrides: { newCommit: { body: {} } }, pattern: /no commit sha/ }
+    ];
+    for (const { overrides, pattern } of cases) {
+      const { fetchFn } = makeFetch(pushHandler(overrides));
+      const fork = new GithubFork({ forkRepo: 'Acme/Proofwatch', fetchFn, exec: gitExec({ main: true }).exec });
+      await expect(fork.pushWorktreeBranch(dir, 'proofwatch/issue-15')).rejects.toThrow(pattern);
+    }
+  });
+
+  it('reports a missing default branch ref', async () => {
+    const dir = await fixture();
+    const notFound = { status: 404, body: { message: 'Not Found' } };
+    const { fetchFn, calls } = makeFetch(pushHandler({ master: notFound, main: notFound }));
+    const fork = new GithubFork({ forkRepo: 'Acme/Proofwatch', fetchFn, exec: gitExec({ main: true }).exec });
+
+    await expect(fork.pushWorktreeBranch(dir, 'proofwatch/issue-16')).rejects.toThrow(/GET \/repos\/Acme\/Proofwatch\/git\/ref\/heads\/main failed with HTTP 404/);
+    expect(calls.every((call) => call.method === 'GET')).toBe(true);
   });
 });

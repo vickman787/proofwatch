@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { BugIssue } from '../src/tools/github.js';
 import type { CrewDeps, TirionCallResult } from '../src/crew/types.js';
 import { buildFixPrompt, buildReproPrompt, parseApiChange, parseTestPath, processIssue } from '../src/crew/pipeline.js';
-import { newLedger, transition, withOutputs, type IssueLedger } from '../src/ledger/ledger.js';
+import { markNeedsHuman, newLedger, resetForRetry, transition, withOutputs, type IssueLedger } from '../src/ledger/ledger.js';
 
 function issue(number: number, title = 'Bug title', body = 'This bug has enough detail to reproduce and fix.'): BugIssue {
   return {
@@ -425,5 +425,69 @@ describe('processIssue', () => {
     expect(result.ledger.outputs.questionDraft ?? '').toContain('issue #19');
     expect(calls.tirion).toHaveLength(1);
     expect(calls.tests).toHaveLength(1);
+  });
+
+  it('retries a needs_human ledger from fix_verified_green when a fix was verified', async () => {
+    const verified = withOutputs(
+      transition(transition(transition(transition(newLedger(20, 'Retry me'), 'triaged'), 'repro_writing'), 'repro_verified_failing'), 'fix_writing'),
+      { testPath: 'tests/test_bug.py', passingOutput: '12 passed' }
+    );
+    const ledger = markNeedsHuman({ ...verified, attempts: { repro: 2, fix: 3, gate: 1 } }, 'gate_failed_3x');
+    const { deps, calls } = makeDeps({ tirion: [], singleTests: [], loadLedger: ledger, gateStatuses: ['OK'] });
+
+    const result = await processIssue(deps as unknown as CrewDeps, issue(20, 'Retry me'), { spendCapUsd: 10, retry: true });
+
+    expect(result.outcome).toBe('pr_ready');
+    const reopened = calls.saves.find((saved) => saved.history.at(-1)?.step === 'retry');
+    expect(reopened?.state).toBe('fix_verified_green');
+    expect(reopened?.attempts).toEqual({ repro: 2, fix: 0, gate: 1 });
+    expect(reopened?.needsHumanReason).toBeUndefined();
+    expect(reopened?.history.at(-1)).toMatchObject({
+      checkpoint: ledger.checkpoint + 1,
+      step: 'retry',
+      state: 'fix_verified_green',
+      attempt: 0,
+      detail: { retry: true, from: 'needs_human', to: 'fix_verified_green', reason: 'gate_failed_3x' }
+    });
+    expect(calls.tirion).toHaveLength(0);
+  });
+
+  it('retries a needs_human ledger from queued when no verified fix exists', async () => {
+    const base = withOutputs(transition(transition(newLedger(21, 'Retry from queue'), 'triaged'), 'repro_writing'), { testPath: 'tests/test_bug.py' });
+    const ledger = markNeedsHuman({ ...base, attempts: { repro: 0, fix: 2, gate: 0 } }, 'tries_exhausted');
+    const { deps, calls } = makeDeps({
+      tirion: [{ ok: true, finalText: 'TEST_PATH: tests/test_bug.py', costUsd: 0 }],
+      singleTests: [{ passed: false, output: 'F still failing' }],
+      loadLedger: ledger
+    });
+
+    const result = await processIssue(deps as unknown as CrewDeps, issue(21, 'Retry from queue'), { spendCapUsd: 10, retry: true, maxFixAttempts: 1 });
+
+    const reopened = calls.saves.find((saved) => saved.history.at(-1)?.step === 'retry');
+    expect(reopened?.state).toBe('queued');
+    expect(reopened?.attempts.fix).toBe(0);
+    expect(reopened?.history.at(-1)?.detail).toEqual({ retry: true, from: 'needs_human', to: 'queued', reason: 'tries_exhausted' });
+    expect(calls.saves.some((saved) => saved.state === 'triaged')).toBe(true);
+    expect(calls.tirion).toHaveLength(2);
+    expect(result.outcome).toBe('needs_human');
+  });
+
+  it('skips a needs_human ledger untouched without retry', async () => {
+    const ledger = markNeedsHuman(transition(newLedger(22, 'No retry'), 'triaged'), 'tries_exhausted');
+    const { deps, calls } = makeDeps({ tirion: [], singleTests: [], loadLedger: ledger });
+
+    const result = await processIssue(deps as unknown as CrewDeps, issue(22, 'No retry'), { spendCapUsd: 10 });
+
+    expect(result.outcome).toBe('skipped_terminal');
+    expect(result.ledger.state).toBe('needs_human');
+    expect(result.ledger.checkpoint).toBe(ledger.checkpoint);
+    expect(calls.saves.every((saved) => saved.history.every((entry) => entry.step !== 'retry'))).toBe(true);
+    expect(calls.tirion).toHaveLength(0);
+  });
+});
+
+describe('resetForRetry', () => {
+  it('refuses a ledger that is not needs_human', () => {
+    expect(() => resetForRetry(transition(newLedger(23, 'Fresh'), 'triaged'))).toThrow('Cannot retry issue 23 from triaged');
   });
 });
