@@ -47,6 +47,7 @@ describe('parseRepoSlug', () => {
 
   it('rejects malformed slugs', () => {
     expect(() => parseRepoSlug('oops')).toThrow(ForkGuardError);
+    expect(() => parseRepoSlug('owner/ repo')).toThrow(ForkGuardError);
   });
 });
 
@@ -101,5 +102,12 @@ describe('GithubFork', () => {
     const fork = new GithubFork({ forkRepo: 'Acme/Proofwatch', client });
     await expect(fork.createReportIssue({ title: 'Report', body: 'Body' })).resolves.toEqual({ number: 11, url: 'issue11' });
     expect(calls).toEqual([{ method: 'issues.create', params: { owner: 'Acme', repo: 'Proofwatch', title: 'Report', body: 'Body' } }]);
+  });
+
+  it('returns fallback values when API data is partial', async () => {
+    const { client } = makeClient({ 'pulls.list': [[{ number: 7, html_url: 'pr-only' }]], 'issues.create': [{ html_url: 'issue-only' }] });
+    const fork = new GithubFork({ forkRepo: 'Acme/Proofwatch', client });
+    await expect(fork.findOrCreateDraftPr({ branch: 'feat', title: 'T', body: 'B' })).resolves.toEqual({ number: 7, url: 'pr-only', created: false });
+    await expect(fork.createReportIssue({ title: 'Report', body: 'Body' })).resolves.toEqual({ number: 0, url: 'issue-only' });
   });
 });

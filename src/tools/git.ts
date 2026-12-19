@@ -13,14 +13,21 @@ async function runGit(dir: string, args: string[]): Promise<{ stdout: string; st
 }
 
 function cleanSlug(title: string): string {
-  const slug = title
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/-+/g, '-')
-    .replace(/^-|-$/g, '')
-    .slice(0, 40)
-    .replace(/-+$/g, '');
-  return slug;
+  let slug = '';
+  let pendingDash = false;
+  for (const char of title.toLowerCase()) {
+    const isAlphaNumeric = (char >= 'a' && char <= 'z') || (char >= '0' && char <= '9');
+    if (isAlphaNumeric) {
+      if (pendingDash && slug.length < 40) {
+        slug += '-';
+      }
+      if (slug.length < 40) slug += char;
+      pendingDash = false;
+      continue;
+    }
+    if (slug.length > 0) pendingDash = true;
+  }
+  return slug.endsWith('-') ? slug.slice(0, -1) : slug;
 }
 
 export function branchNameForIssue(issueNumber: number, title?: string): string {
@@ -101,7 +108,7 @@ export async function changedFiles(dir: string, baseRef?: string): Promise<strin
     const renameMatch = pathPart.match(/^(.*) -> (.*)$/);
     files.add((renameMatch?.[2] ?? pathPart).trim());
   }
-  return [...files].sort();
+  return [...files].sort((a, b) => a.localeCompare(b));
 }
 
 export interface DiffStats {

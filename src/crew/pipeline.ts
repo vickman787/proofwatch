@@ -65,13 +65,25 @@ export function buildFixPrompt(issue: BugIssue, testPath: string, context?: { so
 }
 
 export function parseTestPath(finalText: string): string | null {
-  const match = finalText.match(/^TEST_PATH:\s*(.+)$/gm);
-  return match ? match[match.length - 1].replace(/^TEST_PATH:\s*/, '').trim() || null : null;
+  let value: string | null = null;
+  for (const line of finalText.split(/\r?\n/)) {
+    const trimmed = line.trimStart();
+    if (!trimmed.startsWith('TEST_PATH:')) continue;
+    const next = trimmed.slice('TEST_PATH:'.length).trim();
+    value = next || null;
+  }
+  return value;
 }
 
 export function parseApiChange(finalText: string): string | null {
-  const match = finalText.match(/^API_CHANGE:\s*(.+)$/gm);
-  return match ? match[match.length - 1].replace(/^API_CHANGE:\s*/, '').trim() || null : null;
+  let value: string | null = null;
+  for (const line of finalText.split(/\r?\n/)) {
+    const trimmed = line.trimStart();
+    if (!trimmed.startsWith('API_CHANGE:')) continue;
+    const next = trimmed.slice('API_CHANGE:'.length).trim();
+    value = next || null;
+  }
+  return value;
 }
 
 async function persist(deps: CrewDeps, ledger: IssueLedger): Promise<IssueLedger> {

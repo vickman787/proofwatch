@@ -23,3 +23,20 @@ ledger. Spend source is recorded per entry (`openai` vs `fortytwo-credit`).
 
 Cumulative spend after milestone 1 scaffold: **$0.221732 of the $20 cap**
 ($0.203732 OpenAI + $0.018 FortyTwo credit, including the tz-fix session).
+
+## Milestone 2 — tools and crew pipeline (2026-12-19 afternoon)
+
+| Date (WAT) | Session | Prompt summary | Model | Cost (USD) | Result |
+|---|---|---|---|---|---|
+| 2026-12-19 13:57 | m2-chunk1-tirion-tool | src/tools/tirion.ts headless spawn, result-json/cost parsing, provider+model config/env | gpt-5.4-mini (OpenAI) | 0.050644 | Completed; 45 tests green |
+| 2026-12-19 13:58 | m2-chunk2-git-tool | src/tools/git.ts worktrees, branch naming, commit, diff stats | gpt-5.4-mini (OpenAI) | 0.061627 | Completed; 55 tests green |
+| 2026-12-19 14:00 | m2-chunk3-github-tool | src/tools/github.ts Octokit fork wrapper, hard upstream guard, idempotent draft PR | gpt-5.4-mini (OpenAI) | 0.068400 | Completed; 62 tests green |
+| 2026-12-19 14:01 | m2-chunk4-sonar-tool | src/tools/sonar.ts gate status/issues/polling with injectable fetch/clock | gpt-5.4-mini (OpenAI) | 0.047635 | Completed; 71 tests green |
+| 2026-12-19 14:03 | m2-chunk5-pytest-tool | src/tools/tests.ts pytest runner, summary parsing, collection-error detection, CI pytest step | gpt-5.4-mini (OpenAI) | 0.039442 | Completed; 81 tests green, integration ran against venv pytest |
+| 2026-12-19 14:04 | m2-chunk6a-crew-types-scout | src/crew/types.ts injected CrewDeps, src/crew/scout.ts ranking | gpt-5.4-mini (OpenAI) | 0.071245 | Completed; 87 tests green |
+| 2026-12-19 14:10 | m2-chunk6b-pipeline | src/crew/pipeline.ts reproducer/fixer/gatekeeper orchestration, retries, spend cap, resume | gpt-5.4-mini (OpenAI) | 0.515584 | Completed after long self-iteration; 98 tests green |
+| 2026-12-19 14:18 | m2-chunk7-branch-coverage | Branch-coverage tests across tools/pipeline/config | gpt-5.4-mini (OpenAI) | 0.904212 | Incomplete: session timed out, 108 tests green, branches 75.57% vs 80% threshold (lines ~90%). Tirion committed the tests itself as cc8444b despite do-not-commit instruction |
+| 2026-12-19 14:19 | m2-sonar-issues-fix | Fix 10 SonarQube Cloud issues: S2699 assertion, S2871 sort compare, 8x S8786 super-linear regex rewritten linear | gpt-5.4-mini (OpenAI) | 0.052981 | Completed; 108 tests green, no suppressions |
+
+Cumulative spend after milestone 2 + Sonar fixes: **$2.033502 of the $20 cap**
+($2.015502 OpenAI + $0.018 FortyTwo credit).

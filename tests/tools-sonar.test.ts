@@ -75,6 +75,13 @@ describe('SonarClient', () => {
     await expect(client.getGateStatus('acme:proofwatch', 1)).resolves.toEqual({ status: 'NONE', conditions: [] });
   });
 
+  it('falls back to NONE when project status is not a record', async () => {
+    const { fetchFn } = makeFetch([{ ok: true, status: 200, json: { projectStatus: null } }]);
+    const client = new SonarClient({ fetchFn });
+
+    await expect(client.getGateStatus('acme:proofwatch', 1)).resolves.toEqual({ status: 'NONE', conditions: [] });
+  });
+
   it('throws http errors without exposing the token', async () => {
     const { fetchFn } = makeFetch([{ ok: false, status: 403, json: {} }]);
     const client = new SonarClient({ token: 'topsecret', fetchFn });
@@ -133,6 +140,16 @@ describe('SonarClient', () => {
   it('times out with the last status', async () => {
     const { fetchFn } = makeFetch([{ ok: true, status: 200, json: { projectStatus: { status: 'NONE' } } }]);
     const client = new SonarClient({ fetchFn, sleepFn: async () => {}, nowFn: () => 1000 });
+
+    await expect(client.pollGate({ projectKey: 'acme:proofwatch', pullRequest: 3, intervalMs: 50, timeoutMs: 0 })).rejects.toMatchObject({
+      name: 'SonarTimeoutError',
+      lastStatus: 'NONE'
+    });
+  });
+
+  it('throws timeout when the clock has already exceeded the limit', async () => {
+    const { fetchFn } = makeFetch([{ ok: true, status: 200, json: { projectStatus: { status: 'NONE' } } }]);
+    const client = new SonarClient({ fetchFn, sleepFn: async () => {}, nowFn: () => 2 });
 
     await expect(client.pollGate({ projectKey: 'acme:proofwatch', pullRequest: 3, intervalMs: 50, timeoutMs: 0 })).rejects.toMatchObject({
       name: 'SonarTimeoutError',

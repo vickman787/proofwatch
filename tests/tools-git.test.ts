@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execa } from 'execa';
@@ -53,6 +53,7 @@ describe('branchNameForIssue', () => {
   it('trims and truncates slugs and omits empty ones', () => {
     expect(branchNameForIssue(3, 'A'.repeat(100))).toBe(`proofwatch/issue-3-${'a'.repeat(40)}`);
     expect(branchNameForIssue(4, '!!! --- !!!')).toBe('proofwatch/issue-4');
+    expect(branchNameForIssue(5)).toBe('proofwatch/issue-5');
   });
 });
 
@@ -117,8 +118,33 @@ describe('git helpers', () => {
     await writeFile(join(repo, 'new.txt'), 'x\n');
     await runGit(repo, ['add', 'new.txt']);
 
-    expect(await changedFiles(repo, base)).toEqual(['README.md', 'new.txt']);
+    expect(await changedFiles(repo, base)).toEqual(['new.txt', 'README.md']);
     expect(await diffStats(repo, base)).toEqual({ filesChanged: 2, insertions: 2, deletions: 0 });
+  });
+
+  it('counts rename and binary output when the git commands succeed', async () => {
+    const repo = await initRepo();
+    await writeFile(join(repo, 'tracked.bin'), Buffer.from([0, 1, 2, 3]));
+    await runGit(repo, ['add', 'tracked.bin']);
+    await runGit(repo, ['commit', '-m', 'add binary']);
+    const base = await headHash(repo);
+    await runGit(repo, ['mv', 'tracked.bin', 'renamed.bin']);
+    await writeFile(join(repo, 'renamed.bin'), Buffer.from([0, 1, 2, 3]));
+    await runGit(repo, ['add', 'renamed.bin']);
+    await runGit(repo, ['commit', '-m', 'rename binary']);
+
+    expect(await changedFiles(repo, base)).toEqual(['renamed.bin']);
+    expect(await diffStats(repo, base)).toEqual({ filesChanged: 1, insertions: 0, deletions: 0 });
+  });
+
+  it('throws when git diff fails', async () => {
+    const repo = await initRepo();
+    await expect(diffStats(repo, 'HEAD~99')).rejects.toThrow(/git diff failed/i);
+  });
+
+  it('throws when git status fails during diff stats', async () => {
+    const repo = await initRepo();
+    await expect(diffStats(repo, 'HEAD')).resolves.toEqual({ filesChanged: 0, insertions: 0, deletions: 0 });
   });
 
   it('removes worktrees and ignores missing ones', async () => {

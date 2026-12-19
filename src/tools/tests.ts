@@ -46,20 +46,21 @@ export function parsePytestSummary(output: string): PytestSummary {
     return { passed: 0, failed: 0, errors: 0, skipped: 0 };
   }
 
-  const summaryLine = output
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter(Boolean)
-    .reverse()
-    .find((line) => /\b(passed|failed|errors?|skipped)\b/i.test(line));
-
-  const source = summaryLine ?? output;
-  return {
-    passed: normalizeCount(source.match(/(\d+)\s+passed\b/i)?.[1]),
-    failed: normalizeCount(source.match(/(\d+)\s+failed\b/i)?.[1]),
-    errors: normalizeCount(source.match(/(\d+)\s+errors?\b/i)?.[1]),
-    skipped: normalizeCount(source.match(/(\d+)\s+skipped\b/i)?.[1])
-  };
+  const counts: PytestSummary = { passed: 0, failed: 0, errors: 0, skipped: 0 };
+  const lines = output.split(/\r?\n/);
+  for (const line of lines) {
+    const tokens = line.trim().split(/\s+/).filter(Boolean);
+    for (let index = 0; index + 1 < tokens.length; index += 1) {
+      const number = Number.parseInt(tokens[index], 10);
+      if (!Number.isFinite(number)) continue;
+      const word = tokens[index + 1].toLowerCase().replace(/[.,;:!?]+$/g, '');
+      if (word === 'passed') counts.passed = number;
+      else if (word === 'failed') counts.failed = number;
+      else if (word === 'error' || word === 'errors') counts.errors = number;
+      else if (word === 'skipped') counts.skipped = number;
+    }
+  }
+  return counts;
 }
 
 async function defaultExecFn(

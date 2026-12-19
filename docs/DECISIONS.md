@@ -59,3 +59,22 @@ reads identically in any timezone. The designs show local night times; that
 localisation belongs to the Morning Report/dashboard presentation layer,
 which can convert from the stored UTC timestamp for the reader, rather than
 to the evidence log line itself.
+
+## 2026-12-19 — SonarQube Cloud live; first-analysis issues fixed, not suppressed
+
+Organization `vickman787` (Free), projects `vickman787_proofwatch` and
+`vickman787_arrow`, automatic analysis on. `sonar-project.properties` now
+carries the real project key and organization. First analysis found 10 open
+issues (1 BLOCKER S2699 weak test assertion, 1 CRITICAL BUG S2871 sort
+without compare function, 8 MAJOR S8786 super-linear regex). All fixed in
+code by Tirion with linear parsing rewrites and a real rename/binary test;
+no NOSONAR or exclusions. Next push should clear them on re-analysis.
+
+## 2026-12-19 — Branch coverage below local threshold (open)
+
+After milestone 2, lines ~90% but branches 75.57% against the 80% vitest
+threshold, so `npm run test:coverage` exits nonzero on the threshold while
+all 108 tests pass. A dedicated Tirion coverage session ($0.90) timed out
+before reaching 80%. Threshold stays; more branch tests are needed before
+claiming coverage green. Note Sonar automatic analysis does not import the
+lcov report, so this is a local/CI gate issue, not yet a Sonar gate input.
