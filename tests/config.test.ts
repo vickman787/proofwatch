@@ -18,7 +18,7 @@ describe('parseConfig', () => {
       spendCapUsd: 20,
       reportBy: '06:00',
       sonarProjectKey: 'target-key',
-      model: 'openai:gpt-5.4-mini',
+      model: 'fortytwo:deepseek/deepseek-v4.1-flash-1017',
       tirionModel: 'gpt-5.4-mini',
       tirionBinary: 'tirion',
       ledgerDir: '.proofwatch/ledger',

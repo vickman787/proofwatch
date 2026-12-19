@@ -157,3 +157,21 @@ already in flight finished ($0.41881). Omega crew model still defaults to
 OpenAI gpt-6-luna via createProviderFromModel; no proven FortyTwo custom
 base-URL provider spec yet, so live Omega model calls remain an OpenAI
 cost to keep minimal until proven otherwise.
+
+## 2026-12-19 — Everything on FortyTwo; Omega crew kickoff fix (user decision)
+
+User instruction: "Put everything to fortytwonetwork". Omega crew now defaults
+to FortyTwo DeepSeek (`deepseek/deepseek-v4.1-flash-1017`) via omega-core
+`ChatCompletionsCompatibleProvider` (base `https://api.fortytwo.network/v1`,
+key from `FORTYTWO_API_KEY`; `PROOFWATCH_OMEGA_BASE_URL` /
+`PROOFWATCH_OMEGA_API_KEY_ENV` override). OpenAI is used only when
+`PROOFWATCH_OMEGA_MODEL=openai:<model>` is set explicitly. This supersedes the
+gpt-6-luna Omega default above. No live FortyTwo Omega call yet; provider
+resolution is unit-tested with mocks only.
+
+Same change fixes a live-verified no-op: `runShiftDurably` submitted only the
+scout agent to the durable controller and never called `crew.kickoff()`, so a
+shift ended in seconds with no stages run. It now kickoffs the full crew
+(scout -> reproducer -> fixer -> gatekeeper -> reporter), each agent directed
+to call its stage tool exactly once, stages once-guarded and tracked, and a
+kickoff that finishes with a stage unrun throws naming the missing stage(s).

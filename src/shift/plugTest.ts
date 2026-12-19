@@ -71,7 +71,7 @@ async function ensureLedger(rootDir: string, ledger: IssueLedger): Promise<void>
 
 export async function runFixtureShift(rootDir: string, out?: (l: string) => void): Promise<void> {
   const delayMs = Number.parseInt(process.env.PLUG_FIXTURE_DELAY_MS ?? '', 10) || DEFAULT_DELAY_MS;
-  const config = { forkRepo: 'fixture/proofwatch-target', sonarProjectKey: 'fixture', ledgerDir: '.proofwatch/ledger', logDir: 'logs', spendCapUsd: 20, issueLabel: 'bug', maxIssuesPerNight: 15, reportBy: '06:00', model: 'openai:gpt-5.4-mini', tirionModel: 'gpt-5.4-mini', tirionBinary: 'tirion' } as const;
+  const config = { forkRepo: 'fixture/proofwatch-target', sonarProjectKey: 'fixture', ledgerDir: '.proofwatch/ledger', logDir: 'logs', spendCapUsd: 20, issueLabel: 'bug', maxIssuesPerNight: 15, reportBy: '06:00', model: 'fortytwo:deepseek/deepseek-v4.1-flash-1017', tirionModel: 'gpt-5.4-mini', tirionBinary: 'tirion' } as const;
   const github = {
     async listBugIssues() { return [PLUG_ISSUE]; },
     async findOrCreateDraftPr() {

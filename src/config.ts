@@ -13,7 +13,7 @@ export const ProofwatchConfigSchema = z.object({
     .regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'must be a valid 24-hour time in HH:MM format')
     .default('06:00'),
   sonarProjectKey: z.string(),
-  model: z.string().default('openai:gpt-5.4-mini'),
+  model: z.string().default('fortytwo:deepseek/deepseek-v4.1-flash-1017'),
   tirionModel: z.string().default('gpt-5.4-mini'),
   tirionBinary: z.string().default('tirion'),
   tirionProviderProfile: z.string().optional(),
