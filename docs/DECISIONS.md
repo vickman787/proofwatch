@@ -175,3 +175,41 @@ shift ended in seconds with no stages run. It now kickoffs the full crew
 (scout -> reproducer -> fixer -> gatekeeper -> reporter), each agent directed
 to call its stage tool exactly once, stages once-guarded and tracked, and a
 kickoff that finishes with a stage unrun throws naming the missing stage(s).
+
+## 2026-12-19 — Verification is decided by our test runs, never by Tirion's ok flag
+
+Live rehearsal evidence: on an Arrow issue Tirion wrote both the failing repro
+and the fix, but its calls reported `ok=false` because the `fail-on-ask`
+permission mode blocked the shell commands it tried (venv/pip/pytest). The
+pipeline read `ok=false` as failed work, discarded a correct verified repro and
+burned the attempt budget; worse, the repro branch moved to
+`repro_verified_failing` without ever running a test.
+
+Behavior change in `src/crew/pipeline.ts`:
+
+- Both prompts now carry an explicit rule: "Do NOT run shell commands, do NOT
+  create venvs, do NOT pip install, do NOT run pytest. Only read and edit
+  files. Proofwatch runs the tests itself to verify." Proofwatch owns pytest;
+  Tirion only reads and edits.
+- Repro: the test path is parsed from `TEST_PATH:` or from changed files
+  regardless of `result.ok`, and a found path is always run. Collection error
+  -> recorded (with the Tirion error) and retried. Test passes -> the bug is
+  not reproducible (`not_reproducible` plus a question draft, no fix attempt).
+  Test fails -> `repro_verified_failing` with the real failing output. Only a
+  missing test path counts as a failed attempt: recorded and retried, never
+  verified.
+- Fix: the `API_CHANGE` signal still short-circuits, but otherwise `result.ok`
+  decides nothing. With a test path we run the single test, then the suite;
+  both green -> `fix_verified_green`, anything else -> failing output recorded
+  (test output preferred, Tirion error appended) and retried. No test path ->
+  recorded and retried.
+- The attempt-exhaustion and "repro test passes" exits now transition the
+  ledger to `not_reproducible` instead of leaving it in `repro_writing`, so the
+  reporter, the dashboard and `plugTest` see the state they already expect.
+
+Tests: `tests/crew-pipeline.test.ts` adds cases for (a) `ok=false` with a
+failing pre-fix test -> verified failing, (b) `ok=false` with a green
+test+suite -> `fix_verified_green` and `pr_ready`, (c) `ok=false` with no test
+file -> retries then `not_reproducible`, plus the passing-repro exit. Tests that
+encoded the old `ok=false` shortcut were updated. Coverage thresholds stay at
+80 and `npm run test:coverage` passes.

@@ -6,6 +6,8 @@ import { isTerminal, loadLedger, markNeedsHuman, newLedger, recordAttempt, trans
 const DEFAULT_MAX_REPRO_ATTEMPTS = 2;
 const DEFAULT_MAX_FIX_ATTEMPTS = 3;
 const OUTPUT_LIMIT = 4000;
+const NO_SHELL_RULE =
+  'Do NOT run shell commands, do NOT create venvs, do NOT pip install, do NOT run pytest. Only read and edit files. Proofwatch runs the tests itself to verify.';
 
 function tail(value: string, limit = OUTPUT_LIMIT): string {
   return value.length <= limit ? value : value.slice(-limit);
@@ -28,6 +30,22 @@ function firstTestPath(files: string[]): string | undefined {
   return files.find((file) => /(^|\/)test_[^/]*\.py$|_test\.py$/.test(file));
 }
 
+function tirionNote(result: TirionCallResult): string | null {
+  if (result.ok) return null;
+  const detail = (result.error ?? result.finalText ?? '').trim();
+  return `tirion error: ${detail || 'tirion call failed'}`;
+}
+
+function failureText(result: TirionCallResult, fallback: string): string {
+  const note = tirionNote(result);
+  return note ? `${fallback}\n\n${note}` : fallback;
+}
+
+function failureOutput(testOutput: string, result: TirionCallResult, fallback: string): string {
+  const detail = testOutput.trim();
+  return failureText(result, detail || fallback);
+}
+
 function questionDraft(issue: BugIssue): string {
   return [
     `Could you share more details for issue #${issue.number}: ${issue.title}?`,
@@ -41,6 +59,7 @@ function questionDraft(issue: BugIssue): string {
 export function buildReproPrompt(issue: BugIssue, previousFailure?: string): string {
   return [
     `Write ONLY a pytest test that fails because of this bug. Do not change library code. Follow the repository's test conventions. End your final reply with a line exactly: TEST_PATH: <relative path>.`,
+    NO_SHELL_RULE,
     '',
     `Issue #${issue.number}: ${issue.title}`,
     issue.body.trim(),
@@ -53,6 +72,7 @@ export function buildReproPrompt(issue: BugIssue, previousFailure?: string): str
 export function buildFixPrompt(issue: BugIssue, testPath: string, context?: { sonarFindings?: string; previousFailure?: string }): string {
   return [
     `Make the smallest fix so the named test passes. Do not edit the test. Do not change public API signatures. If a public API change is unavoidable, make NO change and reply with a line exactly: API_CHANGE: <reason>.`,
+    NO_SHELL_RULE,
     '',
     `Issue #${issue.number}: ${issue.title}`,
     issue.body.trim(),
@@ -130,6 +150,8 @@ export async function processIssue(deps: CrewDeps, issue: BugIssue, config: Pipe
         if (ledger.attempts.repro >= maxRepro) {
           ledger = withOutputs(ledger, { questionDraft: questionDraft(issue) });
           await persist(deps, ledger);
+          ledger = transition(ledger, 'not_reproducible');
+          await persist(deps, ledger);
           return { ledger, outcome: 'not_reproducible' };
         }
         if (deps.spentUsd() >= config.spendCapUsd) {
@@ -143,25 +165,28 @@ export async function processIssue(deps: CrewDeps, issue: BugIssue, config: Pipe
         const result = await deps.tirion(buildReproPrompt(issue, previousFailure), worktree, issue);
         if (result.costUsd != null) deps.recordSpend(result.costUsd);
         const testPath = parseTestPath(result.finalText) ?? firstTestPath(await deps.changedFiles(worktree));
-        if (!result.ok || !testPath) {
-          ledger = withOutputs(ledger, { failingOutput: tail(result.error ?? 'no test path produced') });
-          await persist(deps, ledger);
-          ledger = transition(ledger, 'repro_verified_failing');
+        // A blocked shell command makes the call report ok=false even when the test was written, so the
+        // verdict comes from running the test ourselves, never from the call result alone.
+        if (!testPath) {
+          ledger = withOutputs(ledger, { failingOutput: tail(failureText(result, 'no test path produced')) });
           await persist(deps, ledger);
           break;
         }
         const run = await deps.runSingleTest(worktree, testPath);
         if (deps.isCollectionError(run)) {
-          ledger = withOutputs(ledger, { failingOutput: tail(run.output), testPath });
+          ledger = withOutputs(ledger, { testPath, failingOutput: tail(failureOutput(run.output, result, 'collection error')) });
           await persist(deps, ledger);
           break;
         }
         if (run.passed) {
-          ledger = withOutputs(ledger, { failingOutput: `test passed without fix: ${tail(run.output)}`, testPath });
+          // A test that passes before any fix proves nothing, so the issue is not reproducible here.
+          ledger = withOutputs(ledger, { testPath, failingOutput: `test passed without fix: ${tail(run.output)}`, questionDraft: questionDraft(issue) });
           await persist(deps, ledger);
-          break;
+          ledger = transition(ledger, 'not_reproducible');
+          await persist(deps, ledger);
+          return { ledger, outcome: 'not_reproducible' };
         }
-        ledger = withOutputs(ledger, { testPath, failingOutput: tail(run.output) });
+        ledger = withOutputs(ledger, { testPath, failingOutput: tail(failureOutput(run.output, result, 'test failed')) });
         await persist(deps, ledger);
         ledger = transition(ledger, 'repro_verified_failing');
         await persist(deps, ledger);
@@ -186,37 +211,33 @@ export async function processIssue(deps: CrewDeps, issue: BugIssue, config: Pipe
         await persist(deps, ledger);
         const testPath = ledger.outputs.testPath ?? firstTestPath(await deps.changedFiles(worktree));
         const result = await deps.tirion(buildFixPrompt(issue, testPath ?? '', { sonarFindings: ledger.outputs.sonarFindings, previousFailure: ledger.outputs.failingOutput }), worktree, issue);
-        const costUsd = (result as TirionCallResult).costUsd ?? 0;
-        deps.recordSpend(costUsd);
+        deps.recordSpend(result.costUsd ?? 0);
         const apiChange = parseApiChange(result.finalText);
         if (apiChange) {
           ledger = markNeedsHuman(ledger, `api_change: ${apiChange}`);
           await persist(deps, ledger);
           return { ledger, outcome: 'needs_human' };
         }
-        if (!result.ok) {
-          ledger = withOutputs(ledger, { failingOutput: tail(result.error ?? result.finalText) });
-          await persist(deps, ledger);
-          break;
-        }
+        // Never trust ok=false to mean the edit failed: a blocked shell command reports ok=false after
+        // writing the fix, so verification is always decided by the tests we run here.
         if (!testPath) {
-          ledger = withOutputs(ledger, { failingOutput: 'no test path produced' });
+          ledger = withOutputs(ledger, { failingOutput: tail(failureText(result, 'no test path produced')) });
           await persist(deps, ledger);
           break;
         }
         const single = await deps.runSingleTest(worktree, testPath);
         if (!single.passed) {
-          ledger = withOutputs(ledger, { failingOutput: tail(single.output) });
+          ledger = withOutputs(ledger, { testPath, failingOutput: tail(failureOutput(single.output, result, 'single test failed')) });
           await persist(deps, ledger);
           break;
         }
         const suite = await deps.runSuite(worktree);
         if (!suite.passed) {
-          ledger = withOutputs(ledger, { failingOutput: `suite broken: ${tail(suite.output)}` });
+          ledger = withOutputs(ledger, { testPath, failingOutput: tail(`suite broken: ${failureOutput(suite.output, result, 'suite failed')}`) });
           await persist(deps, ledger);
           break;
         }
-        ledger = withOutputs(ledger, { passingOutput: tail(suite.output), sonarFindings: undefined });
+        ledger = withOutputs(ledger, { testPath, passingOutput: tail(suite.output), sonarFindings: undefined });
         await persist(deps, ledger);
         ledger = transition(ledger, 'fix_verified_green');
         await persist(deps, ledger);

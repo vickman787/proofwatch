@@ -93,7 +93,15 @@ describe('pipeline helpers', () => {
     const repro = buildReproPrompt(issue(1, 'Crash on save', 'Body details'));
     expect(repro).toContain('Issue #1: Crash on save');
     expect(repro).toContain('TEST_PATH: <relative path>');
-    expect(buildFixPrompt(issue(2, 'Crash on save', 'Body details'), 'tests/test_bug.py', { sonarFindings: 'MAJOR r1 c:1 msg', previousFailure: 'still green' })).toContain('API_CHANGE');
+    const fix = buildFixPrompt(issue(2, 'Crash on save', 'Body details'), 'tests/test_bug.py', { sonarFindings: 'MAJOR r1 c:1 msg', previousFailure: 'still green' });
+    expect(fix).toContain('API_CHANGE');
+    for (const prompt of [repro, fix]) {
+      expect(prompt).toContain('Do NOT run shell commands');
+      expect(prompt).toContain('do NOT create venvs');
+      expect(prompt).toContain('do NOT pip install');
+      expect(prompt).toContain('do NOT run pytest');
+      expect(prompt).toContain('Only read and edit files. Proofwatch runs the tests itself to verify.');
+    }
     expect(parseTestPath('foo\nTEST_PATH: tests/test_bug.py\nbar')).toBe('tests/test_bug.py');
     expect(parseTestPath('nope')).toBeNull();
     expect(parseApiChange('x\nAPI_CHANGE: remove arg\ny')).toBe('remove arg');
@@ -173,7 +181,7 @@ describe('processIssue', () => {
     expect(prCalls.tirion).toHaveLength(0);
   });
 
-  it('stops when tirion omits cost and uses final text fallback', async () => {
+  it('records the tirion error and still runs its own test when a fix call fails', async () => {
     const { deps, calls } = makeDeps({
       tirion: [
         { ok: true, finalText: 'TEST_PATH: tests/test_bug.py' },
@@ -188,9 +196,9 @@ describe('processIssue', () => {
     const result = await processIssue(deps as unknown as CrewDeps, issue(15, 'Costless'), { spendCapUsd: 10, maxReproAttempts: 1, maxFixAttempts: 1 });
     expect(result.outcome).toBe('needs_human');
     expect(result.ledger.outputs.testPath).toBe('tests/test_bug.py');
-    expect(result.ledger.outputs.failingOutput).toBe('boom');
+    expect(result.ledger.outputs.failingOutput ?? '').toContain('boom');
     expect(calls.tirion).toHaveLength(2);
-    expect(calls.tests).toHaveLength(1);
+    expect(calls.tests).toHaveLength(2);
   });
 
   it('marks api change and spends until cap in fix stage', async () => {
@@ -208,7 +216,7 @@ describe('processIssue', () => {
     expect(result.ledger.needsHumanReason).toBe('api_change: rename parameter');
   });
 
-  it('repro test passes twice then becomes not reproducible', async () => {
+  it('repro failure then fix retries exhaust tries', async () => {
     const { deps, calls } = makeDeps({
       tirion: [
         { ok: true, finalText: 'TEST_PATH: tests/test_bug.py', costUsd: 1 },
@@ -226,7 +234,7 @@ describe('processIssue', () => {
   });
 
   it('collection error retries until failing test is verified', async () => {
-    const { deps } = makeDeps({
+    const { deps, calls } = makeDeps({
       tirion: [
         { ok: true, finalText: 'TEST_PATH: tests/test_bug.py', costUsd: 1 },
         { ok: true, finalText: 'TEST_PATH: tests/test_bug.py', costUsd: 1 }
@@ -239,7 +247,11 @@ describe('processIssue', () => {
     });
     const result = await processIssue(deps as unknown as CrewDeps, issue(3), { spendCapUsd: 10 });
     expect(result.ledger.state).toBe('needs_human');
-    expect(result.ledger.outputs.failingOutput ?? '').toBe('');
+    expect(calls.saves.some((ledger) => (ledger.outputs.failingOutput ?? '').includes('ERROR collecting'))).toBe(true);
+    const verified = calls.saves.find((ledger) => ledger.state === 'repro_verified_failing');
+    expect(verified?.outputs.testPath).toBe('tests/test_bug.py');
+    expect(verified?.outputs.failingOutput ?? '').toContain('assertion failed');
+    expect(calls.tests).toHaveLength(5);
   });
 
   it('fix retries then succeeds and reaches pr_ready', async () => {
@@ -338,11 +350,80 @@ describe('processIssue', () => {
     expect(terminalCalls.tirion).toHaveLength(0);
   });
 
-  it('treats loop guards as needs human after repeated resume cycles', async () => {
-    const looping = newLedger(12, 'Loop');
-    const { deps } = makeDeps({ tirion: [{ ok: false, finalText: '', error: 'oops', costUsd: 0 }], singleTests: [], loadLedger: looping });
-    const result = await processIssue(deps as unknown as CrewDeps, issue(12), { spendCapUsd: 10 });
-    expect(result.outcome).toBe('needs_human');
+  it('retries without verifying when a failed call produced no test file', async () => {
+    const { deps, calls } = makeDeps({
+      tirion: [{ ok: false, finalText: 'I need to run pytest first', error: 'shell command blocked by permission mode', costUsd: 0 }],
+      singleTests: [],
+      changedFiles: [[]],
+      loadLedger: newLedger(12, 'Loop')
+    });
+    const result = await processIssue(deps as unknown as CrewDeps, issue(12), { spendCapUsd: 10, maxReproAttempts: 2 });
+    expect(result.outcome).toBe('not_reproducible');
+    expect(result.ledger.state).toBe('not_reproducible');
+    expect(result.ledger.attempts.repro).toBe(2);
+    expect(result.ledger.outputs.questionDraft ?? '').toContain('issue #12');
+    expect(result.ledger.outputs.failingOutput ?? '').toContain('shell command blocked by permission mode');
+    expect(calls.tirion).toHaveLength(2);
+    expect(calls.tests).toHaveLength(0);
+    expect(calls.suite).toHaveLength(0);
+    expect(calls.saves.some((ledger) => ledger.state === 'repro_verified_failing' || ledger.state === 'fix_writing')).toBe(false);
+  });
+
+  it('verifies a failing repro even when the tirion call reports failure', async () => {
+    const { deps, calls } = makeDeps({
+      tirion: [
+        { ok: false, finalText: 'Wrote the test.\nTEST_PATH: tests/test_bug.py', error: 'permission mode blocked shell command', costUsd: 1 },
+        { ok: false, finalText: 'Edited src/mod.py', error: 'permission mode blocked shell command', costUsd: 1 }
+      ],
+      singleTests: [
+        { passed: false, output: 'F\nassertion failed: crash on save' },
+        { passed: false, output: 'F still failing' }
+      ]
+    });
+    const result = await processIssue(deps as unknown as CrewDeps, issue(17, 'Blocked shell'), { spendCapUsd: 10, maxReproAttempts: 2, maxFixAttempts: 1 });
+    const verified = calls.saves.find((ledger) => ledger.state === 'repro_verified_failing');
+    expect(verified?.outputs.testPath).toBe('tests/test_bug.py');
+    expect(verified?.outputs.failingOutput ?? '').toContain('assertion failed: crash on save');
+    expect(verified?.outputs.failingOutput ?? '').toContain('tirion error: permission mode blocked shell command');
+    expect(calls.tests[0]?.testPath).toBe('tests/test_bug.py');
+    expect(result.ledger.state).toBe('needs_human');
     expect(result.ledger.needsHumanReason).toBe('tries_exhausted');
+  });
+
+  it('reaches fix_verified_green when the fix call reports failure but the suite is green', async () => {
+    const { deps, calls } = makeDeps({
+      tirion: [
+        { ok: false, finalText: 'wrote the repro test', error: 'permission mode blocked shell command', costUsd: 1 },
+        { ok: false, finalText: 'applied the fix', error: 'permission mode blocked shell command', costUsd: 1 }
+      ],
+      changedFiles: [['tests/test_bug.py'], ['src/mod.py']],
+      singleTests: [
+        { passed: false, output: 'F\nassertion failed' },
+        { passed: true, output: '1 passed' }
+      ],
+      suites: [{ passed: true, output: '12 passed' }],
+      gateStatuses: ['OK']
+    });
+    const result = await processIssue(deps as unknown as CrewDeps, issue(18, 'Blocked shell fix'), { spendCapUsd: 10 });
+    expect(result.outcome).toBe('pr_ready');
+    expect(result.ledger.state).toBe('pr_ready');
+    expect(result.ledger.history.some((step) => step.state === 'fix_verified_green')).toBe(true);
+    expect(calls.tests).toHaveLength(2);
+    expect(calls.suite).toHaveLength(1);
+    expect(result.ledger.outputs.passingOutput ?? '').toContain('12 passed');
+  });
+
+  it('treats a repro test that passes without a fix as not reproducible', async () => {
+    const { deps, calls } = makeDeps({
+      tirion: [{ ok: true, finalText: 'TEST_PATH: tests/test_bug.py', costUsd: 1 }],
+      singleTests: [{ passed: true, output: '1 passed' }]
+    });
+    const result = await processIssue(deps as unknown as CrewDeps, issue(19, 'Passing repro'), { spendCapUsd: 10 });
+    expect(result.outcome).toBe('not_reproducible');
+    expect(result.ledger.state).toBe('not_reproducible');
+    expect(result.ledger.outputs.failingOutput ?? '').toContain('test passed without fix');
+    expect(result.ledger.outputs.questionDraft ?? '').toContain('issue #19');
+    expect(calls.tirion).toHaveLength(1);
+    expect(calls.tests).toHaveLength(1);
   });
 });
