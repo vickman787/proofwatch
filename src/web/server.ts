@@ -21,7 +21,7 @@ export interface DashboardOptions {
 async function readNewestRunLog(dir: string): Promise<LogEntry[]> {
   try {
     const entries = await readdir(dir, { withFileTypes: true });
-    const runFiles = entries.filter((entry) => entry.isFile() && /^run-.*\.jsonl$/.test(entry.name)).map((entry) => entry.name).sort();
+    const runFiles = entries.filter((entry) => entry.isFile() && /^run-.*\.jsonl$/.test(entry.name)).map((entry) => entry.name).sort((a, b) => a.localeCompare(b));
     if (runFiles.length === 0) return [];
     const newest = runFiles[runFiles.length - 1];
     return new RunLog(join(dir, newest)).readAll();

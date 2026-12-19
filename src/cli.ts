@@ -93,7 +93,7 @@ export async function runCli(argv: string[], io: CliIo, configPath = 'proofwatch
     let entries = [] as Awaited<ReturnType<RunLog['readAll']>>;
     try {
       const names = await readdir(config.logDir);
-      const runFiles = names.filter((name) => /^run-.*\.jsonl$/.test(name)).sort();
+      const runFiles = names.filter((name) => /^run-.*\.jsonl$/.test(name)).sort((a, b) => a.localeCompare(b));
       if (runFiles.length > 0) {
         const log = new RunLog(join(config.logDir, runFiles[runFiles.length - 1]));
         entries = await log.readAll();

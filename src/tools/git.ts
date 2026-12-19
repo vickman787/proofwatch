@@ -193,16 +193,43 @@ export async function pushBranch(dir: string, branch: string, remote = 'origin',
   }
 }
 
+function isAsciiLetter(code: number): boolean {
+  return (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
+}
+
+function stripUrlScheme(value: string): string {
+  const marker = value.indexOf('://');
+  if (marker < 1) return value;
+  const scheme = value.slice(0, marker);
+  if (!isAsciiLetter(scheme.charCodeAt(0))) return value;
+  for (let index = 1; index < scheme.length; index += 1) {
+    const code = scheme.charCodeAt(index);
+    const allowed = isAsciiLetter(code) || (code >= 48 && code <= 57) || code === 43 || code === 45 || code === 46;
+    if (!allowed) return value;
+  }
+  return value.slice(marker + 3);
+}
+
+function trimSlashes(value: string): string {
+  let start = 0;
+  let end = value.length;
+  while (start < end && value.charAt(start) === '/') start += 1;
+  while (end > start && value.charAt(end - 1) === '/') end -= 1;
+  return value.slice(start, end);
+}
+
 export function cloneUrlForRepo(forkRepo: string): string {
   const trimmed = forkRepo.trim();
-  const withoutProtocol = trimmed.replace(/^[a-z][a-z0-9+.-]*:\/\//i, '');
+  const withoutProtocol = stripUrlScheme(trimmed);
   const at = withoutProtocol.lastIndexOf('@');
   const withoutUserInfo = at >= 0 ? withoutProtocol.slice(at + 1) : withoutProtocol;
-  const slug = withoutUserInfo
-    .replace(/^github\.com\//i, '')
-    .replace(/\.git$/i, '')
-    .replace(/^\/+/, '')
-    .replace(/\/+$/, '');
+  const hostPrefix = 'github.com/';
+  const withoutHost = withoutUserInfo.slice(0, hostPrefix.length).toLowerCase() === hostPrefix
+    ? withoutUserInfo.slice(hostPrefix.length)
+    : withoutUserInfo;
+  const gitSuffix = '.git';
+  const withoutGitSuffix = withoutHost.toLowerCase().endsWith(gitSuffix) ? withoutHost.slice(0, -gitSuffix.length) : withoutHost;
+  const slug = trimSlashes(withoutGitSuffix);
   if (!slug) throw new Error(`Invalid fork repo: ${forkRepo}`);
   return `https://github.com/${slug}.git`;
 }
