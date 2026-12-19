@@ -131,6 +131,63 @@ describe('runShiftStart', () => {
     expect(shift.endedAt).toBeTruthy();
   });
 
+  it('records each thrown issue as needs_human and still reports the reason', async () => {
+    const { dir, configPath, ledgerDir, logDir } = await tempRoot();
+    const config = JSON.parse(await readFile(configPath, 'utf8'));
+    const existing = transition(newLedger(1, 'bug one'), 'triaged');
+    await saveLedger(ledgerDir, existing);
+    const issues = [bugIssue({ number: 1, title: 'bug one' }), bugIssue({ number: 2, title: 'bug two' })];
+    const github = { listBugIssues: vi.fn().mockResolvedValue(issues), findOrCreateDraftPr: vi.fn(), createReportIssue: vi.fn().mockResolvedValue({ number: 99, url: 'https://example.test/issues/99' }) };
+    const processIssue = vi.fn(async (_deps: unknown, issue: BugIssue): Promise<PipelineResult> => {
+      throw new Error(issue.number === 1 ? 'git commit failed: Author identity unknown' : 'tirion crashed');
+    });
+    const runDurably = vi.fn(async (stages: any) => { await stages.scout(); await stages.processQueue(); return stages.report(); });
+    const sink = makeIo();
+
+    const result = await runShiftStart({ config, env: { GITHUB_TOKEN: 'x', SONAR_TOKEN: 'y', OPENAI_API_KEY: 'z' }, out: sink.io.out, rootDir: dir, deps: { github, processIssue, runDurably } as never });
+
+    expect(processIssue).toHaveBeenCalledTimes(2);
+    expect(result.results.map((entry) => entry.outcome)).toEqual(['needs_human', 'needs_human']);
+    expect(sink.out.join('\n')).toContain('#1 error git commit failed: Author identity unknown');
+    expect(sink.out.join('\n')).toContain('#2 error tirion crashed');
+
+    const healed = JSON.parse(await readFile(join(ledgerDir, '1.json'), 'utf8')) as IssueLedger;
+    expect(healed.state).toBe('needs_human');
+    expect(healed.checkpoint).toBe(existing.checkpoint + 1);
+    expect(healed.needsHumanReason).toContain('git commit failed: Author identity unknown');
+
+    const created = JSON.parse(await readFile(join(ledgerDir, '2.json'), 'utf8')) as IssueLedger;
+    expect(created.state).toBe('needs_human');
+    expect(created.needsHumanReason).toContain('tirion crashed');
+
+    const report = await readFile(result.reportPath!, 'utf8');
+    expect(report).toContain('## Needs a human');
+    expect(report).toContain('Reason: processIssue failed: git commit failed: Author identity unknown');
+    expect(report).toContain('Reason: processIssue failed: tirion crashed');
+  });
+
+  it('keeps the queue going when recording a failure itself throws', async () => {
+    const { dir, configPath, ledgerDir } = await tempRoot();
+    const config = JSON.parse(await readFile(configPath, 'utf8'));
+    await mkdir(ledgerDir, { recursive: true });
+    await writeFile(join(ledgerDir, '1.json'), '{ not a ledger', 'utf8');
+    const issues = [bugIssue({ number: 1, title: 'bug one' }), bugIssue({ number: 2, title: 'bug two' })];
+    const github = { listBugIssues: vi.fn().mockResolvedValue(issues), findOrCreateDraftPr: vi.fn(), createReportIssue: vi.fn() };
+    const processIssue = vi.fn(async (_deps: unknown, issue: BugIssue): Promise<PipelineResult> => {
+      throw new Error(`boom ${issue.number}`);
+    });
+    const runDurably = vi.fn(async (stages: any) => { await stages.scout(); await stages.processQueue(); });
+    const sink = makeIo();
+
+    const result = await runShiftStart({ config, env: { GITHUB_TOKEN: 'x', SONAR_TOKEN: 'y', OPENAI_API_KEY: 'z' }, out: sink.io.out, rootDir: dir, deps: { github, processIssue, runDurably } as never });
+
+    expect(processIssue).toHaveBeenCalledTimes(2);
+    expect(result.results.map((entry) => entry.outcome)).toEqual(['needs_human', 'needs_human']);
+    expect(result.results[0].ledger.state).toBe('needs_human');
+    expect(sink.out.join('\n')).toContain('#1 error boom 1');
+    expect(sink.out.join('\n')).toContain('#2 error boom 2');
+  });
+
   it('rechecks ready branches after the queue when an interval is set', async () => {
     const { dir, configPath, ledgerDir } = await tempRoot();
     const config = JSON.parse(await readFile(configPath, 'utf8'));

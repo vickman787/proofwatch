@@ -150,7 +150,31 @@ export async function diffStats(dir: string, baseRef: string): Promise<DiffStats
   };
 }
 
+/** The committer identity Proofwatch sets on a clone that has none of its own. */
+export const PROOFWATCH_GIT_NAME = 'Proofwatch';
+export const PROOFWATCH_GIT_EMAIL = 'proofwatch@verdiktlabs.site';
+
+async function gitConfigValue(dir: string, key: string): Promise<string> {
+  const result = await execa('git', ['config', key], { cwd: dir, reject: false });
+  return (result.exitCode ?? 0) === 0 ? (result.stdout ?? '').trim() : '';
+}
+
+/**
+ * Gives `dir` a local committer identity when it has none, so a target clone with no global git
+ * config can still commit. An identity that is already configured is never overwritten: a missing
+ * email sets both keys, and an email without a name sets only the name.
+ */
+export async function ensureGitIdentity(dir: string): Promise<void> {
+  if (!(await gitConfigValue(dir, 'user.email'))) {
+    await runGit(dir, ['config', '--local', 'user.email', PROOFWATCH_GIT_EMAIL]);
+  }
+  if (!(await gitConfigValue(dir, 'user.name'))) {
+    await runGit(dir, ['config', '--local', 'user.name', PROOFWATCH_GIT_NAME]);
+  }
+}
+
 export async function commitAll(dir: string, message: string): Promise<string | null> {
+  await ensureGitIdentity(dir);
   await runGit(dir, ['add', '-A']);
   const status = await execa('git', ['diff', '--cached', '--quiet'], { cwd: dir, reject: false });
   if ((status.exitCode ?? 0) === 0) return null;
@@ -270,6 +294,7 @@ export async function ensureTargetClone(dir: string, forkRepo: string, options: 
     if ((clone.exitCode ?? 0) !== 0) {
       throw new Error(`git clone failed for ${forkRepo} into ${dir}: ${scrubSecrets(clone.stderr || clone.stdout)}`);
     }
+    await ensureGitIdentity(dir);
     return dir;
   }
 
@@ -286,5 +311,7 @@ export async function ensureTargetClone(dir: string, forkRepo: string, options: 
   if ((fastForward.exitCode ?? 0) !== 0) {
     throw new Error(`cannot fast-forward ${branch} to origin/${branch} in ${dir} (local commits or conflicting changes): ${scrubSecrets(fastForward.stderr || fastForward.stdout)}`);
   }
+  // An already-cloned target heals too: one cloned before the identity fix has never had one.
+  await ensureGitIdentity(dir);
   return dir;
 }

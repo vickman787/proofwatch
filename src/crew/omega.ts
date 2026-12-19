@@ -163,6 +163,24 @@ export interface ProofwatchCrew {
   tools: Record<string, unknown>;
   /** Which stages actually started, in the order they started. */
   executedStages(): OmegaCrewStage[];
+  /**
+   * The once-guarded report stage. A shift that aborted before the reporter ran still gets its
+   * report attempt, because the report is the only place a failure becomes visible.
+   */
+  runReportStage(): Promise<unknown>;
+  /**
+   * Stage errors captured by the crew instead of being lost inside an agent tool result, in stage
+   * order. A shift that has any of these must not return as a clean success.
+   */
+  stageErrors(): { stage: OmegaCrewStage; error: unknown }[];
+}
+
+/** The end of an error's message, which is where a failing command states its cause. */
+export function errorTail(error: unknown, limit = 500): string {
+  const message = error instanceof Error ? error.message : String(error ?? '');
+  const text = message.trim();
+  const tail = text.length > limit ? text.slice(-limit) : text;
+  return tail || 'unknown error';
 }
 
 export function createProofwatchCrew(
@@ -173,14 +191,19 @@ export function createProofwatchCrew(
   const agentIds = ['scout', 'reproducer', 'fixer', 'gatekeeper', 'reporter'] as const;
 
   // Stage tracking lives here, not in the caller: the durable scout submission and the crew's scout
-  // task can both reach the scout tool, and only the first call per stage may run work.
+  // task can both reach the scout tool, and only the first call per stage may run work. A rejected
+  // stage is recorded here as well as returned, so the shift can never mistake it for a clean run.
   const executed: OmegaCrewStage[] = [];
+  const captured = new Map<OmegaCrewStage, unknown>();
   const runOnce = (stage: OmegaCrewStage, run: () => Promise<unknown>): (() => Promise<unknown>) => {
     let started: Promise<unknown> | null = null;
     return (): Promise<unknown> => {
       if (!started) {
         executed.push(stage);
-        started = run();
+        started = run().catch((error: unknown) => {
+          captured.set(stage, error);
+          throw error;
+        });
       }
       return started;
     };
@@ -221,7 +244,15 @@ export function createProofwatchCrew(
     ],
   });
 
-  return { app, crew, agentIds, tools: tools as Record<string, unknown>, executedStages: () => [...executed] };
+  return {
+    app,
+    crew,
+    agentIds,
+    tools: tools as Record<string, unknown>,
+    executedStages: () => [...executed],
+    runReportStage: runReportOnce,
+    stageErrors: () => OMEGA_CREW_STAGES.filter((stage) => captured.has(stage)).map((stage) => ({ stage, error: captured.get(stage) })),
+  };
 }
 
 export async function runShiftDurably(
@@ -236,13 +267,31 @@ export async function runShiftDurably(
   process.env.OMEGA_HOME = omegaHome;
   process.env.OMEGA_STORE_KEY = previousOmegaStoreKey ?? 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=';
   try {
-    const { app, crew, executedStages } = createProofwatchCrew(stages, options);
+    const { app, crew, executedStages, runReportStage, stageErrors } = createProofwatchCrew(stages, options);
     const controller = new DurableRunController({ runtime: app.runtime, store: new FileDurableRunStore(options.storePath) });
     await controller.submit(app.getAgent('scout') as never, { input: `Run shift ${options.shiftId}.` } as never, { metadata: { shiftId: options.shiftId } });
     const worker = await new DurableRunWorker({ controller, recoverStaleAfterMs: 60000, maxRuns: 1 }).run();
     // The durable record above only tracks the shift: the crew is what actually runs the stages,
     // sequentially, scout -> reproducer -> fixer -> gatekeeper -> reporter.
-    const kickoff = await crew.kickoff({ shiftId: options.shiftId });
+    let kickoff: unknown;
+    let kickoffError: unknown;
+    try {
+      kickoff = await crew.kickoff({ shiftId: options.shiftId });
+    } catch (error) {
+      // An aborted kickoff still has to end in a report and in an error, not in a clean success.
+      kickoffError = error;
+    }
+    if (stageErrors().length > 0 || kickoffError !== undefined) {
+      // The report is the shift's only record of a failure, so it is attempted even here.
+      try {
+        await runReportStage();
+      } catch {
+        // Already captured as a stage error, and the failure thrown below names it.
+      }
+      const details = stageErrors().map(({ stage, error }) => `${stage} failed: ${errorTail(error)}`);
+      if (kickoffError !== undefined) details.push(`omega kickoff failed: ${errorTail(kickoffError)}`);
+      throw new Error(`Omega crew stage(s) failed: ${details.join('; ')}`);
+    }
     const ran = new Set<OmegaCrewStage>(executedStages());
     const missing = OMEGA_CREW_STAGES.filter((stage) => !ran.has(stage));
     if (missing.length > 0) throw new Error(`Omega crew finished without running stage(s): ${missing.join(', ')}`);

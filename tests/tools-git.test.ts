@@ -41,6 +41,48 @@ async function cleanupRepo(dir: string): Promise<void> {
   await rm(dir, { recursive: true, force: true });
 }
 
+/**
+ * Runs `work` with no usable git identity anywhere but the repo: a host identity must not decide
+ * whether Proofwatch has to set one.
+ */
+async function withoutGitIdentity<T>(work: () => Promise<T>): Promise<T> {
+  const home = await mkdtemp(join(tmpdir(), 'proofwatch-home-'));
+  repos.push(home);
+  const keys = ['GIT_CONFIG_GLOBAL', 'GIT_CONFIG_SYSTEM', 'GIT_CONFIG_NOSYSTEM', 'HOME'] as const;
+  const previous = new Map(keys.map((key) => [key, process.env[key]]));
+  process.env.GIT_CONFIG_GLOBAL = '/dev/null';
+  process.env.GIT_CONFIG_SYSTEM = '/dev/null';
+  process.env.GIT_CONFIG_NOSYSTEM = '1';
+  process.env.HOME = home;
+  try {
+    return await work();
+  } finally {
+    for (const key of keys) {
+      const value = previous.get(key);
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+}
+
+async function initBareRepo(): Promise<string> {
+  const dir = await mkdtemp(join(tmpdir(), 'proofwatch-git-'));
+  repos.push(dir);
+  await runGit(dir, ['init', '-b', 'main']);
+  await writeFile(join(dir, 'README.md'), 'hello\n');
+  return dir;
+}
+
+async function commitAuthor(dir: string): Promise<string> {
+  const result = await execa('git', ['log', '-1', '--format=%an <%ae>'], { cwd: dir });
+  return result.stdout.trim();
+}
+
+async function configValue(dir: string, key: string): Promise<string> {
+  const result = await execa('git', ['config', key], { cwd: dir, reject: false });
+  return (result.stdout ?? '').trim();
+}
+
 beforeEach(() => {
   repos.length = 0;
 });
@@ -102,6 +144,41 @@ describe('git helpers', () => {
     const hash = await commitAll(repo, 'update readme');
     expect(hash).toMatch(/^[0-9a-f]{40}$/);
     expect(await commitAll(repo, 'noop')).toBeNull();
+  });
+
+  it('commits as Proofwatch in a fresh repo with no git identity configured', async () => {
+    await withoutGitIdentity(async () => {
+      const repo = await initBareRepo();
+
+      const hash = await commitAll(repo, 'first commit');
+
+      expect(hash).toMatch(/^[0-9a-f]{40}$/);
+      expect(await commitAuthor(repo)).toBe('Proofwatch <proofwatch@verdiktlabs.site>');
+    });
+  });
+
+  it('never overwrites an existing git identity', async () => {
+    const repo = await initRepo();
+    await writeFile(join(repo, 'README.md'), 'hello\nworld\n');
+
+    await commitAll(repo, 'update readme');
+
+    expect(await commitAuthor(repo)).toBe('Proofwatch Test <test@example.com>');
+    expect(await configValue(repo, 'user.email')).toBe('test@example.com');
+    expect(await configValue(repo, 'user.name')).toBe('Proofwatch Test');
+  });
+
+  it('fills in only the missing half of a partial git identity', async () => {
+    await withoutGitIdentity(async () => {
+      const repo = await initBareRepo();
+      await runGit(repo, ['config', 'user.email', 'human@example.com']);
+
+      await commitAll(repo, 'first commit');
+
+      expect(await configValue(repo, 'user.email')).toBe('human@example.com');
+      expect(await configValue(repo, 'user.name')).toBe('Proofwatch');
+      expect(await commitAuthor(repo)).toBe('Proofwatch <human@example.com>');
+    });
   });
 
   it('reports changed files across committed, staged, modified, and untracked paths', async () => {
@@ -292,6 +369,35 @@ describe('ensureTargetClone', () => {
     expect(await headHash(target)).toBe(upstream);
     expect(await headHash(target)).not.toBe(before);
     expect(await currentBranch(target)).toBe('main');
+  });
+
+  it('gives a fresh clone the Proofwatch identity when none is configured', async () => {
+    const origin = await initOrigin();
+    const target = await tempTarget();
+
+    await withoutGitIdentity(async () => {
+      await ensureTargetClone(target, 'owner/repo', { cloneUrl: localCloneUrl(origin) });
+    });
+
+    expect(await configValue(target, 'user.email')).toBe('proofwatch@verdiktlabs.site');
+    expect(await configValue(target, 'user.name')).toBe('Proofwatch');
+  });
+
+  it('heals an existing clone that has no identity', async () => {
+    const origin = await initOrigin();
+    const target = await tempTarget();
+
+    await withoutGitIdentity(async () => {
+      await ensureTargetClone(target, 'owner/repo', { cloneUrl: localCloneUrl(origin) });
+      await runGit(target, ['config', '--local', '--unset', 'user.email']);
+      await runGit(target, ['config', '--local', '--unset', 'user.name']);
+      expect(await configValue(target, 'user.email')).toBe('');
+
+      await ensureTargetClone(target, 'owner/repo', { cloneUrl: localCloneUrl(origin) });
+
+      expect(await configValue(target, 'user.email')).toBe('proofwatch@verdiktlabs.site');
+      expect(await configValue(target, 'user.name')).toBe('Proofwatch');
+    });
   });
 
   it('leaves worktrees elsewhere untouched while refreshing the target', async () => {

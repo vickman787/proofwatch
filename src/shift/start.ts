@@ -5,14 +5,14 @@ import type { CrewDeps, PipelineResult } from '../crew/types.js';
 import { rankIssues, type RankedIssue } from '../crew/scout.js';
 import { buildMorningReport, renderMorningReportMarkdown } from '../crew/reporter.js';
 import { runRegressionRechecks } from '../crew/recheck.js';
-import { runShiftDurably, type ShiftStages } from '../crew/omega.js';
+import { runShiftDurably, errorTail, type ShiftStages } from '../crew/omega.js';
 import type { BugIssue, DraftPrResult } from '../tools/github.js';
 import { GithubFork } from '../tools/github.js';
 import { diffStats as gitDiffStats, ensureTargetClone as gitEnsureTargetClone, ensureWorktree as gitEnsureWorktree, changedFiles as gitChangedFiles, commitAll as gitCommitAll, pushBranch as gitPushBranch } from '../tools/git.js';
 import { resolveTirionSettings, runTirion } from '../tools/tirion.js';
 import { runPytest, runSingleTest as runSingleTestTool, isCollectionError } from '../tools/tests.js';
 import { SonarClient } from '../tools/sonar.js';
-import { loadLedger as loadLedgerFile, listLedgers, saveLedger as saveLedgerFile } from '../ledger/ledger.js';
+import { isTerminal, markNeedsHuman, newLedger, loadLedger as loadLedgerFile, listLedgers, saveLedger as saveLedgerFile, type IssueLedger } from '../ledger/ledger.js';
 import { RunLog, type LogActor } from '../ledger/log.js';
 
 export interface ShiftRuntimeDeps {
@@ -98,6 +98,24 @@ function missingTokens(env: NodeJS.ProcessEnv, dryRun: boolean, deps: Partial<Sh
 
 function tokenErrorMessage(missing: string[]): string {
   return `Missing required environment variable(s): ${missing.join(', ')}. Set them in your environment (never commit them).`;
+}
+
+/**
+ * Records a queue failure on the issue's own ledger, so the morning report built from ledgers can
+ * never lose it: a non-terminal ledger is marked needs_human, and an issue with no ledger gets a
+ * fresh one. A terminal ledger already carries its outcome and is left alone.
+ */
+async function recordIssueError(crewDeps: CrewDeps, issue: BugIssue, reason: string): Promise<IssueLedger> {
+  const existing = await crewDeps.loadLedger(issue.number);
+  if (existing) {
+    if (isTerminal(existing.state)) return existing;
+    const marked = markNeedsHuman(existing, reason);
+    await crewDeps.saveLedger(marked);
+    return marked;
+  }
+  const marked = markNeedsHuman(newLedger(issue.number, issue.title), reason);
+  await crewDeps.saveLedger(marked);
+  return marked;
 }
 
 export function buildCrewDeps(options: ShiftStartOptions, ctx: { rootDir: string; shiftPath: string; shiftState: { spentUsd: number; queue: Promise<void> } }): CrewDeps {
@@ -206,9 +224,30 @@ export async function runShiftStart(options: ShiftStartOptions): Promise<{ shift
       if (queueRan) return results;
       queueRan = true;
       for (const item of ranked) {
-        const result = await processIssue(crewDeps, item.issue, { spendCapUsd: options.config.spendCapUsd, maxReproAttempts: options.config.maxIssuesPerNight });
-        results.push(result);
-        out(`#${item.issue.number} ${result.outcome}`);
+        try {
+          const result = await processIssue(crewDeps, item.issue, { spendCapUsd: options.config.spendCapUsd, maxReproAttempts: options.config.maxIssuesPerNight });
+          results.push(result);
+          out(`#${item.issue.number} ${result.outcome}`);
+        } catch (error) {
+          // A thrown issue must end loud and in the ledger, never as a silent skip: the shift keeps
+          // going to the next issue, and the failure is what the morning report shows.
+          const detail = errorTail(error);
+          const reason = `processIssue failed: ${detail}`;
+          out(`#${item.issue.number} error ${detail}`);
+          try {
+            await crewDeps.log({ actor: 'proofwatch', issue: item.issue.number, event: 'issue_error', detail: { error: detail } });
+          } catch {
+            // Logging the failure must never mask it.
+          }
+          let ledger: IssueLedger;
+          try {
+            ledger = await recordIssueError(crewDeps, item.issue, reason);
+          } catch {
+            // Recording must never mask the original error or kill the queue: keep an in-memory record.
+            ledger = markNeedsHuman(newLedger(item.issue.number, item.issue.title), reason);
+          }
+          results.push({ ledger, outcome: 'needs_human' });
+        }
       }
       const recheckIntervalMs = options.recheckIntervalMs;
       if (recheckIntervalMs && recheckIntervalMs > 0) {

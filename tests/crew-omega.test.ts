@@ -164,6 +164,34 @@ describe('crew omega wiring', () => {
     }
   });
 
+  it('rejects naming a failed stage and still attempts the report', async () => {
+    const dir = tempDir();
+    const storePath = join(dir, 'runs.json');
+    const order: string[] = [];
+    const stages = {
+      scout: vi.fn(async () => { order.push('scout'); return 'scout'; }),
+      processQueue: vi.fn(async () => {
+        order.push('processQueue');
+        throw new Error('git commit failed: Author identity unknown');
+      }),
+      gateSummary: vi.fn(async () => { order.push('gateSummary'); return 'gate'; }),
+      report: vi.fn(async () => { order.push('report'); return 'report'; }),
+    };
+
+    try {
+      mkdirSync(join(dir, '.omega'), { recursive: true });
+      await expect(
+        runShiftDurably(stages, { storePath, shiftId: 'shift-stage-error', model: 'mock-tools', provider: toolCallingProvider() }),
+      ).rejects.toThrow(/Omega crew stage\(s\) failed: processQueue failed: git commit failed: Author identity unknown/);
+      expect(stages.scout).toHaveBeenCalledTimes(1);
+      expect(stages.processQueue).toHaveBeenCalledTimes(1);
+      expect(stages.report).toHaveBeenCalledTimes(1);
+      expect(order).toContain('report');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('creates a durable run store and returns a dispatched count', async () => {
     const dir = tempDir();
     const storePath = join(dir, 'runs.json');
