@@ -179,6 +179,10 @@ describe('GithubFork.findOrCreateDraftPr', () => {
     });
 
     expect(calls.map((call) => call.method)).toEqual(['GET', 'POST']);
+    expect(calls.map((call) => `${call.method} ${url(call).pathname}`)).toEqual([
+      'GET /repos/Acme/Proofwatch/pulls',
+      'POST /repos/Acme/Proofwatch/pulls'
+    ]);
     expect(calls[0].url).toContain('head=Acme%3Afeature%2Ffix');
     const created = url(calls[1]);
     expect(created.pathname).toBe('/repos/Acme/Proofwatch/pulls');
@@ -193,10 +197,12 @@ describe('GithubFork.findOrCreateDraftPr', () => {
     });
   });
 
-  it('defaults the base branch to main and ignores unusable existing entries', async () => {
-    const { fetchFn, calls } = makeFetch((call) =>
-      call.method === 'GET' ? { body: [{ number: 7 }, { number: 8, html_url: '' }] } : { body: { number: 10, html_url: 'pr10' } }
-    );
+  it('resolves the base from the fork default branch and ignores unusable existing entries', async () => {
+    const { fetchFn, calls } = makeFetch((call) => {
+      if (call.method === 'POST') return { body: { number: 10, html_url: 'pr10' } };
+      if (url(call).pathname === '/repos/Acme/Proofwatch') return { body: { default_branch: 'master' } };
+      return { body: [{ number: 7 }, { number: 8, html_url: '' }] };
+    });
     const fork = new GithubFork({ forkRepo: 'Acme/Proofwatch', fetchFn });
 
     await expect(fork.findOrCreateDraftPr({ branch: 'feat', title: 'T', body: 'B' })).resolves.toEqual({
@@ -204,8 +210,44 @@ describe('GithubFork.findOrCreateDraftPr', () => {
       url: 'pr10',
       created: true
     });
-    expect(JSON.parse(calls[1].body ?? '{}')).toMatchObject({ base: 'main', draft: true });
-    expect(calls[1].headers).not.toHaveProperty('authorization');
+    expect(calls.map((call) => `${call.method} ${url(call).pathname}`)).toEqual([
+      'GET /repos/Acme/Proofwatch/pulls',
+      'GET /repos/Acme/Proofwatch',
+      'POST /repos/Acme/Proofwatch/pulls'
+    ]);
+    expect(JSON.parse(calls[2].body ?? '{}')).toMatchObject({ base: 'master', draft: true });
+    expect(calls[2].headers).not.toHaveProperty('authorization');
+  });
+
+  it('caches the resolved default branch across calls on the same instance', async () => {
+    const { fetchFn, calls } = makeFetch((call) => {
+      if (call.method === 'POST') return { body: { number: 12, html_url: 'pr12' } };
+      if (url(call).pathname === '/repos/Acme/Proofwatch') return { body: { default_branch: 'master' } };
+      return { body: [] };
+    });
+    const fork = new GithubFork({ forkRepo: 'Acme/Proofwatch', token: 'ghp_secret', fetchFn });
+
+    await fork.findOrCreateDraftPr({ branch: 'feat', title: 'T', body: 'B' });
+    await fork.findOrCreateDraftPr({ branch: 'feat-two', title: 'T', body: 'B' });
+
+    expect(calls.filter((call) => url(call).pathname === '/repos/Acme/Proofwatch')).toHaveLength(1);
+    const posts = calls.filter((call) => call.method === 'POST');
+    expect(posts.map((call) => JSON.parse(call.body ?? '{}').base)).toEqual(['master', 'master']);
+    expect(posts[0]?.headers.authorization).toBe('Bearer ghp_secret');
+  });
+
+  it('fails clearly and never falls back to main when the repo has no usable default_branch', async () => {
+    const { fetchFn, calls } = makeFetch((call) => {
+      if (call.method === 'POST') return { body: { number: 13, html_url: 'pr13' } };
+      if (url(call).pathname === '/repos/Acme/Proofwatch') return { body: { default_branch: '   ' } };
+      return { body: [] };
+    });
+    const fork = new GithubFork({ forkRepo: 'Acme/Proofwatch', fetchFn });
+
+    await expect(fork.findOrCreateDraftPr({ branch: 'feat', title: 'T', body: 'B' })).rejects.toThrow(
+      /GET \/repos\/Acme\/Proofwatch returned no usable default_branch for Acme\/Proofwatch/
+    );
+    expect(calls.some((call) => call.method === 'POST')).toBe(false);
   });
 });
 
@@ -246,6 +288,36 @@ describe('GithubFork error handling', () => {
     expect(message).toContain('401');
     expect(message).toContain('Bad credentials');
     expect(message).toContain('GET /repos/Acme/Proofwatch/issues');
+    expect(message).not.toContain('ghp_secret_token');
+  });
+
+  it('appends GitHub errors[] details and still redacts the token', async () => {
+    const { fetchFn } = makeFetch(() => ({
+      status: 422,
+      body: {
+        message: 'Validation Failed',
+        errors: [
+          { resource: 'PullRequest', code: 'custom', field: 'base', message: "base branch 'main' not found (ghp_secret_token)" },
+          { resource: 'PullRequest', field: 'head' },
+          'a plain string entry'
+        ]
+      }
+    }));
+    const fork = new GithubFork({ forkRepo: 'Acme/Proofwatch', token: 'ghp_secret_token', fetchFn });
+
+    let message = '';
+    try {
+      await fork.createReportIssue({ title: 'T', body: 'B' });
+    } catch (error) {
+      message = (error as Error).message;
+    }
+
+    expect(message).toContain('HTTP 422');
+    expect(message).toContain('Validation Failed');
+    expect(message).toContain("base branch 'main' not found");
+    expect(message).toContain('PullRequest.base custom');
+    expect(message).toContain('PullRequest.head');
+    expect(message).toContain('a plain string entry');
     expect(message).not.toContain('ghp_secret_token');
   });
 

@@ -168,6 +168,31 @@ function redact(text: string, secret: string | undefined): string {
 }
 
 /**
+ * Flattens GitHub's `errors[]` array into readable fragments, keeping whatever
+ * of message, code, resource or field each entry actually carries.
+ */
+function errorDetails(data: unknown): string[] {
+  if (!isRecord(data) || !Array.isArray(data.errors)) return [];
+  const details: string[] = [];
+  for (const entry of data.errors) {
+    if (typeof entry === 'string') {
+      const text = entry.trim();
+      if (text) details.push(text);
+      continue;
+    }
+    if (!isRecord(entry)) continue;
+    const message = asString(entry.message).trim();
+    const code = asString(entry.code).trim();
+    const resource = asString(entry.resource).trim();
+    const field = asString(entry.field).trim();
+    const location = [resource, field].filter(Boolean).join('.');
+    const detail = [message, location, code].filter(Boolean).join(' ');
+    if (detail) details.push(detail);
+  }
+  return details;
+}
+
+/**
  * Thin GitHub REST client for the fork.
  *
  * Uses the global `fetch` rather than Octokit: credential proxies only swap an
@@ -180,6 +205,7 @@ export class GithubFork {
   private readonly token: string | undefined;
   private readonly fetchFn: FetchFn;
   private readonly exec: GitExec;
+  private resolvedDefaultBranch: string | undefined;
 
   constructor(options: { forkRepo: string; token?: string; fetchFn?: FetchFn; exec?: GitExec }) {
     const parsed = parseRepoSlug(options.forkRepo);
@@ -229,7 +255,9 @@ export class GithubFork {
 
   private httpError(method: string, path: string, status: number, data: unknown): Error {
     const detail = isRecord(data) && typeof data.message === 'string' ? `: ${data.message}` : '';
-    return new Error(`GitHub ${method} ${path} failed with HTTP ${status}${redact(detail, this.token)}`);
+    const errors = errorDetails(data);
+    const appended = errors.length > 0 ? ` (${errors.join('; ')})` : '';
+    return new Error(redact(`GitHub ${method} ${path} failed with HTTP ${status}${detail}${appended}`, this.token));
   }
 
   private async request(method: 'GET' | 'POST' | 'PATCH', path: string, body?: unknown): Promise<unknown> {
@@ -268,9 +296,10 @@ export class GithubFork {
     const firstExisting = toPull(existingItems[0]);
     if (firstExisting) return firstExisting;
 
+    const base = options.base ?? (await this.defaultBranch());
     const created = await this.request('POST', this.repoPath('/pulls'), {
       head: options.branch,
-      base: options.base ?? 'main',
+      base,
       title: options.title,
       body: options.body,
       draft: true
@@ -342,6 +371,25 @@ export class GithubFork {
 
     await this.upsertBranchRef(branch, sha);
     return { branch, sha };
+  }
+
+  /**
+   * The fork's default branch name, from `GET /repos/{owner}/{repo}`.
+   *
+   * The base of a pull request must match the fork, which may be master or main;
+   * guessing one produces a 422. The resolved name is cached per instance so
+   * repeated calls do not re-GET the repo.
+   */
+  private async defaultBranch(): Promise<string> {
+    if (this.resolvedDefaultBranch) return this.resolvedDefaultBranch;
+    const path = this.repoPath('');
+    const data = await this.request('GET', path);
+    const branch = isRecord(data) ? asString(data.default_branch).trim() : '';
+    if (!branch) {
+      throw new Error(`GitHub GET ${path} returned no usable default_branch for ${this.owner}/${this.repo}`);
+    }
+    this.resolvedDefaultBranch = branch;
+    return branch;
   }
 
   /** The fork's default branch head: master, or main when the fork has no master. */
