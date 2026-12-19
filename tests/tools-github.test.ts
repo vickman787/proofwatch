@@ -79,6 +79,14 @@ describe('GithubFork', () => {
     expect(calls.every((call) => call.params.owner === 'Acme' && call.params.repo === 'Proofwatch')).toBe(true);
   });
 
+  it('lists issues without a label when omitted', async () => {
+    const { client, calls } = makeClient({ 'issues.listForRepo': [[{ number: 5, title: 'Bug 5', body: 'b', labels: [], html_url: 'u5', created_at: 't5', comments: 1 }]] });
+    const fork = new GithubFork({ forkRepo: 'Acme/Proofwatch', client });
+    const issues = await fork.listBugIssues();
+    expect(issues).toHaveLength(1);
+    expect(calls[0].params).toMatchObject({ owner: 'Acme', repo: 'Proofwatch', labels: 'bug', state: 'open' });
+  });
+
   it('finds existing draft prs without creating', async () => {
     const { client, calls } = makeClient({ 'pulls.list': [[{ number: 7, html_url: 'pr7' }]] });
     const fork = new GithubFork({ forkRepo: 'Acme/Proofwatch', client });
@@ -109,5 +117,13 @@ describe('GithubFork', () => {
     const fork = new GithubFork({ forkRepo: 'Acme/Proofwatch', client });
     await expect(fork.findOrCreateDraftPr({ branch: 'feat', title: 'T', body: 'B' })).resolves.toEqual({ number: 7, url: 'pr-only', created: false });
     await expect(fork.createReportIssue({ title: 'Report', body: 'Body' })).resolves.toEqual({ number: 0, url: 'issue-only' });
+  });
+
+  it('creates an empty-head draft pr when none exists and preserves explicit labels in issue creation', async () => {
+    const { client, calls } = makeClient({ 'pulls.list': [[]], 'pulls.create': [{ number: 12, html_url: 'pr12' }], 'issues.create': [{ number: 13, html_url: 'issue13' }] });
+    const fork = new GithubFork({ forkRepo: 'Acme/Proofwatch', client });
+    await expect(fork.findOrCreateDraftPr({ branch: 'feat', title: 'T', body: 'B' })).resolves.toEqual({ number: 12, url: 'pr12', created: true });
+    await expect(fork.createReportIssue({ title: 'Report', body: 'Body' })).resolves.toEqual({ number: 13, url: 'issue13' });
+    expect(calls[0].params).toMatchObject({ head: 'Acme:feat', state: 'open' });
   });
 });

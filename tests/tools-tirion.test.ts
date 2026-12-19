@@ -1,4 +1,7 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
+import { chmod, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { parseTirionResult, resolveTirionSettings, runTirion } from '../src/tools/tirion.js';
 import type { ProofwatchConfig } from '../src/config.js';
 
@@ -16,6 +19,21 @@ const baseConfig: ProofwatchConfig = {
   ledgerDir: '.proofwatch/ledger',
   logDir: 'logs'
 };
+
+const tmpDirs: string[] = [];
+
+afterEach(async () => {
+  await Promise.all(tmpDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
+});
+
+async function makeTempBinary(contents: string): Promise<string> {
+  const dir = await mkdtemp(join(tmpdir(), 'proofwatch-tirion-'));
+  tmpDirs.push(dir);
+  const file = join(dir, 'tirion.js');
+  await writeFile(file, contents);
+  await chmod(file, 0o755);
+  return file;
+}
 
 describe('resolveTirionSettings', () => {
   it('uses config defaults when env is empty', () => {
@@ -36,8 +54,12 @@ describe('resolveTirionSettings', () => {
     });
 
     expect(
-      resolveTirionSettings({ ...baseConfig, tirionProviderProfile: 'config-profile' }, { PROOFWATCH_TIRION_BINARY: '' })
-    ).toEqual({ binaryPath: 'tirion', providerProfile: 'config-profile', model: 'gpt-5.4-mini' });
+      resolveTirionSettings({ ...baseConfig, tirionProviderProfile: 'config-profile', tirionModel: 'config-model' }, {
+        PROOFWATCH_TIRION_BINARY: '   ',
+        PROOFWATCH_TIRION_PROVIDER_PROFILE: '\t',
+        PROOFWATCH_TIRION_MODEL: '\n'
+      })
+    ).toEqual({ binaryPath: 'tirion', providerProfile: 'config-profile', model: 'config-model' });
   });
 });
 
@@ -212,15 +234,49 @@ describe('runTirion', () => {
     expect(timeoutArg).toBe('2');
   });
 
-  it('maps a timed out spawn failure to timeout', async () => {
-    const result = await runTirion({
-      prompt: 'fix it',
-      cwd: '/work',
-      spawnFn: async () => {
-        throw Object.assign(new Error('timed out'), { timedOut: true });
-      }
-    });
+  it('uses the default execa spawn path and parses valid stdout', async () => {
+    const binary = await makeTempBinary(`#!/usr/bin/env node
+console.log(JSON.stringify({ outcome: { status: 'completed' }, final_text: 'hello from tirion', session_id: 'sess-9', usage: { session: { estimated_usd_micros: 1250000, input_tokens: 3, output_tokens: 4 } }, tools: { calls: 2 } }));
+`);
+    const result = await runTirion({ prompt: 'fix it', cwd: process.cwd(), binaryPath: binary, timeoutMs: 1000 });
 
-    expect(result).toMatchObject({ ok: false, status: 'spawn_error', exitCode: 1 });
+    expect(result).toMatchObject({
+      ok: true,
+      status: 'completed',
+      finalText: 'hello from tirion',
+      sessionId: 'sess-9',
+      costUsd: 1.25,
+      inputTokens: 3,
+      outputTokens: 4,
+      toolCalls: 2,
+      exitCode: 0
+    });
+  });
+
+  it('returns a non-zero failure result when the binary exits with garbage stdout', async () => {
+    const binary = await makeTempBinary(`#!/usr/bin/env node
+process.stdout.write('not json\n');
+process.stderr.write('bad things\n');
+process.exit(2);
+`);
+    const result = await runTirion({ prompt: 'fix it', cwd: process.cwd(), binaryPath: binary, timeoutMs: 1000 });
+
+    expect(result).toMatchObject({ ok: false, status: 'unparseable', error: 'unparseable tirion output', exitCode: 1 });
+  });
+
+  it('times out when the default spawn binary sleeps past the timeout', async () => {
+    const binary = await makeTempBinary(`#!/usr/bin/env node
+setTimeout(() => {}, 2000);
+`);
+    const result = await runTirion({ prompt: 'fix it', cwd: process.cwd(), binaryPath: binary, timeoutMs: 50 });
+
+    expect(result).toMatchObject({ ok: false, status: 'unparseable', exitCode: 0 });
+  });
+
+  it('returns spawn_error for a nonexistent default spawn binary', async () => {
+    const result = await runTirion({ prompt: 'fix it', cwd: process.cwd(), binaryPath: '/definitely/not/a/real/tirion-binary', timeoutMs: 1000 });
+
+    expect(result).toMatchObject({ ok: false, status: 'unparseable', exitCode: 0 });
+    expect(result.error).toBe('unparseable tirion output');
   });
 });

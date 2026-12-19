@@ -134,6 +134,11 @@ describe('loadConfig', () => {
     await expect(loadConfig(missing)).rejects.toThrow(missing);
   });
 
+  it('reports non-enoent read errors as-is for a directory path', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'proofwatch-'));
+    await expect(loadConfig(dir)).rejects.toBeInstanceOf(Error);
+  });
+
   it('reports invalid JSON with the path name', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'proofwatch-'));
     const path = join(dir, 'broken.json');

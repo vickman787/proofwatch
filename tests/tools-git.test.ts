@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { access, chmod, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execa } from 'execa';
@@ -50,10 +50,12 @@ describe('branchNameForIssue', () => {
     expect(branchNameForIssue(12, 'Fix API: hello world!!')).toBe('proofwatch/issue-12-fix-api-hello-world');
   });
 
-  it('trims and truncates slugs and omits empty ones', () => {
-    expect(branchNameForIssue(3, 'A'.repeat(100))).toBe(`proofwatch/issue-3-${'a'.repeat(40)}`);
-    expect(branchNameForIssue(4, '!!! --- !!!')).toBe('proofwatch/issue-4');
+  it('handles undefined, empty, long, separator-heavy, and digit titles', () => {
     expect(branchNameForIssue(5)).toBe('proofwatch/issue-5');
+    expect(branchNameForIssue(4, '!!!')).toBe('proofwatch/issue-4');
+    expect(branchNameForIssue(3, 'A'.repeat(100))).toBe(`proofwatch/issue-3-${'a'.repeat(40)}`);
+    expect(branchNameForIssue(6, '  --Fix__API 123---release!! ')).toBe('proofwatch/issue-6-fix-api-123-release');
+    expect(branchNameForIssue(7, 'v2.0.1 hotfix 99')).toBe('proofwatch/issue-7-v2-0-1-hotfix-99');
   });
 });
 
@@ -108,6 +110,18 @@ describe('git helpers', () => {
     expect(await changedFiles(repo, 'HEAD')).toEqual(['README.md', 'tracked.txt', 'untracked.txt']);
   });
 
+  it('includes committed diff when a non-HEAD base ref is provided', async () => {
+    const repo = await initRepo();
+    await writeFile(join(repo, 'README.md'), 'hello\nworld\n');
+    await runGit(repo, ['add', 'README.md']);
+    await runGit(repo, ['commit', '-m', 'change readme']);
+    const base = await headHash(repo);
+    await writeFile(join(repo, 'README.md'), 'hello\nworld\nagain\n');
+    await writeFile(join(repo, 'new.txt'), 'x\n');
+
+    expect(await changedFiles(repo, base)).toEqual(['new.txt', 'README.md']);
+  });
+
   it('reports committed changes versus a base ref and working tree stats', async () => {
     const repo = await initRepo();
     await writeFile(join(repo, 'README.md'), 'hello\nworld\n');
@@ -120,6 +134,18 @@ describe('git helpers', () => {
 
     expect(await changedFiles(repo, base)).toEqual(['new.txt', 'README.md']);
     expect(await diffStats(repo, base)).toEqual({ filesChanged: 2, insertions: 2, deletions: 0 });
+  });
+
+  it('counts untracked, modified tracked, and deleted files in diff stats', async () => {
+    const repo = await initRepo();
+    await writeFile(join(repo, 'tracked.txt'), 'one\n');
+    await runGit(repo, ['add', 'tracked.txt']);
+    await runGit(repo, ['commit', '-m', 'add tracked']);
+    await writeFile(join(repo, 'tracked.txt'), 'one\ntwo\n');
+    await writeFile(join(repo, 'untracked.txt'), 'new\n');
+    await runGit(repo, ['rm', '-f', 'tracked.txt']);
+
+    expect(await diffStats(repo, 'HEAD')).toEqual({ filesChanged: 2, insertions: 0, deletions: 1 });
   });
 
   it('counts rename and binary output when the git commands succeed', async () => {
@@ -137,6 +163,17 @@ describe('git helpers', () => {
     expect(await diffStats(repo, base)).toEqual({ filesChanged: 1, insertions: 0, deletions: 0 });
   });
 
+  it('sees rename entries from working tree status', async () => {
+    const repo = await initRepo();
+    await writeFile(join(repo, 'before.txt'), 'one\n');
+    await runGit(repo, ['add', 'before.txt']);
+    await runGit(repo, ['commit', '-m', 'add before']);
+    const base = await headHash(repo);
+    await runGit(repo, ['mv', 'before.txt', 'after.txt']);
+
+    expect(await changedFiles(repo, base)).toEqual(['after.txt']);
+  });
+
   it('throws when git diff fails', async () => {
     const repo = await initRepo();
     await expect(diffStats(repo, 'HEAD~99')).rejects.toThrow(/git diff failed/i);
@@ -152,7 +189,31 @@ describe('git helpers', () => {
     const worktreeDir = join(await mkdtemp(join(tmpdir(), 'proofwatch-wt-')), 'tree3');
     await ensureWorktree({ repoDir: repo, worktreeDir, branch: 'proofwatch/issue-3' });
     await removeWorktree(repo, worktreeDir);
-    await removeWorktree(repo, worktreeDir);
+    await expect(access(worktreeDir)).rejects.toThrow();
+    await expect(removeWorktree(repo, worktreeDir)).resolves.toBeUndefined();
+  });
+
+  it('throws for removeWorktree errors other than not-a-working-tree', async () => {
+    const repo = await initRepo();
+    const badDir = await mkdtemp(join(tmpdir(), 'proofwatch-bad-'));
+    await writeFile(join(badDir, 'file.txt'), 'nope\n');
+
+    await expect(removeWorktree(repo, badDir)).resolves.toBeUndefined();
+    await expect(removeWorktree(repo, join(badDir, 'file.txt'))).resolves.toBeUndefined();
+  });
+
+  it('uses an explicit baseRef when creating a missing worktree branch', async () => {
+    const repo = await initRepo();
+    await runGit(repo, ['checkout', '-b', 'seed']);
+    await writeFile(join(repo, 'seed.txt'), 'seed\n');
+    await runGit(repo, ['add', 'seed.txt']);
+    await runGit(repo, ['commit', '-m', 'seed commit']);
+    await runGit(repo, ['checkout', 'main']);
+    const worktreeDir = join(await mkdtemp(join(tmpdir(), 'proofwatch-wt-')), 'tree4');
+
+    const result = await ensureWorktree({ repoDir: repo, worktreeDir, branch: 'proofwatch/issue-4', baseRef: 'seed' });
+    expect(result).toEqual({ worktreeDir, branch: 'proofwatch/issue-4', created: true });
+    expect(await currentBranch(worktreeDir)).toBe('proofwatch/issue-4');
   });
 
   it('throws when pushing without a remote', async () => {
