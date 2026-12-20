@@ -20,6 +20,8 @@ failing test written by Tirion, fixes it through Tirion, and only counts it when
 SonarQube quality gate passes. You wake up to a Morning Report with draft pull requests you can actually
 trust, because every claim in it is backed by a test that failed before the fix and passed after it.
 
+Live dashboard: https://proofwatch.verdiktlabs.site
+
 Built for the WeMakeDevs Night Shift hackathon, December 17 to 23, 2026, by Verdikt Labs.
 
 ## Contents

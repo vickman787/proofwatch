@@ -1,0 +1,79 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Proofwatch — Turns Bug Reports Into Proof</title>
+<meta name="description" content="An overnight crew of five Omega agents proves bugs with failing tests, Tirion writes every fix, SonarQube gate decides.">
+<link rel="icon" href="https://raw.githubusercontent.com/vickman787/proofwatch/main/design/app-icon.png">
+<link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;600;800&family=JetBrains+Mono:wght@400;700&display=swap" rel="stylesheet">
+<style>
+*{box-sizing:border-box}body{margin:0;font-family:Manrope,system-ui,sans-serif;background:#F5F6FA;color:#14142b}
+header{background:linear-gradient(160deg,#0B0B1F,#241047 70%,#7C3AED);color:#fff;padding:56px 20px 44px;text-align:center}
+header img{width:96px;height:96px;border-radius:24px}h1{font-size:clamp(34px,7vw,56px);margin:14px 0 6px;font-weight:800}
+.pitch{font-size:clamp(17px,3.4vw,22px);opacity:.92;max-width:720px;margin:0 auto}
+.btns{margin-top:26px;display:flex;gap:10px;justify-content:center;flex-wrap:wrap}
+.btn{background:#fff;color:#241047;padding:12px 20px;border-radius:12px;font-weight:800;text-decoration:none}
+.btn.ghost{background:transparent;color:#fff;border:1.5px solid #ffffff88}
+main{max-width:980px;margin:0 auto;padding:28px 18px 60px}
+.note{background:#fff7e6;border:1px solid #f0d48a;border-radius:14px;padding:14px 18px;font-weight:600}
+h2{margin:38px 0 14px;font-size:26px}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px}
+.card{background:#fff;border-radius:16px;padding:18px;box-shadow:0 2px 10px #0b0b1f14}
+.num{font-family:'JetBrains Mono',monospace;font-size:30px;font-weight:700;color:#7C3AED}.lab{color:#55556e;font-weight:600}
+.ok{color:#15803D;font-weight:800}.mono{font-family:'JetBrains Mono',monospace;font-size:14px;word-break:break-word}
+pre{background:#0B0B1F;color:#e8e6ff;border-radius:14px;padding:16px;overflow:auto;font-family:'JetBrains Mono',monospace;font-size:13px;line-height:1.55}
+.agent{display:flex;gap:14px;background:#fff;border-radius:16px;padding:16px;margin:10px 0;box-shadow:0 2px 10px #0b0b1f14}
+.agent b{color:#7C3AED;min-width:96px}img.shot{width:100%;border-radius:16px;box-shadow:0 4px 18px #0b0b1f22}
+a{color:#7C3AED;font-weight:700}footer{text-align:center;color:#55556e;padding:30px 18px}
+table{width:100%;border-collapse:collapse;background:#fff;border-radius:14px;overflow:hidden}td,th{padding:12px 14px;text-align:left;border-bottom:1px solid #ececf4}
+</style></head><body>
+<header><img src="https://raw.githubusercontent.com/vickman787/proofwatch/main/design/app-icon.png" alt="Proofwatch logo"><h1>Proofwatch</h1>
+<p class="pitch"><strong>Turns bug reports into proof.</strong> An overnight crew of five Omega agents proves each bug with a failing test written by Tirion, fixes it through Tirion, and only counts it when the test turns green and the SonarQube quality gate passes.</p>
+<div class="btns"><a class="btn" href="https://github.com/vickman787/proofwatch">GitHub repo</a>
+<a class="btn ghost" href="https://github.com/vickman787/arrow/pull/41">Draft PR #41</a>
+<a class="btn ghost" href="https://sonarcloud.io/project/overview?id=vickman787_proofwatch">SonarQube gate</a></div></header>
+<main>
+<p class="note">Live rehearsal data, December 19, 2026. The official unattended 6+ hour run happens Monday night, December 21. This page will be updated with that Morning Report.</p>
+
+<h2>Morning Report — rehearsal shift</h2>
+<div class="grid">
+<div class="card"><div class="num">1</div><div class="lab">Bug examined</div></div>
+<div class="card"><div class="num">1</div><div class="lab">Proven and fixed</div></div>
+<div class="card"><div class="num">0</div><div class="lab">Needs a human</div></div>
+<div class="card"><div class="num">0</div><div class="lab">Not reproducible</div></div>
+<div class="card"><div class="card num ok">OK</div><div class="lab">SonarQube gate, PR #41</div></div>
+</div>
+
+<h2>Proof detail — issue #25</h2>
+<div class="card">
+<p><strong>MAX_TIMESTAMP calculation error</strong> in the Arrow date library. The maximum timestamp was computed in local timezone, so its value was off by hours depending on where the code ran.</p>
+<p class="mono">Ledger state: pr_ready · checkpoint 29 · repro attempts 1 · gate attempts 2</p>
+<pre>AssertionError: MAX_TIMESTAMP was computed in the local timezone:
+got 253402318800.0 instead of 253402300800.0</pre>
+<p>Test failed before the fix: <span class="ok">yes</span> · Passes after fix: <span class="ok">yes</span> · Gate status: <span class="ok">OK</span></p>
+<p>Regression test: <span class="mono">tests/test_constants.py</span> · Draft PR: <a href="https://github.com/vickman787/arrow/pull/41">vickman787/arrow#41</a> · Morning Report issue: <a href="https://github.com/vickman787/arrow/issues/43">#43</a></p>
+</div>
+
+<h2>Night Shift Live</h2>
+<img class="shot" src="https://raw.githubusercontent.com/vickman787/proofwatch/main/design/02-night-shift-live.png" alt="Night Shift Live design">
+<p>The crew checkpoints every step to a durable ledger. Kill the process mid-run, restart it, and it resumes exactly where it stopped. Pull-the-plug test: <span class="ok">PASS</span>, killed at checkpoint 2, resumed to pr_ready, exactly one PR.</p>
+<img class="shot" src="https://raw.githubusercontent.com/vickman787/proofwatch/main/design/01-morning-report.png" alt="Morning Report design">
+
+<h2>How it works — five agents</h2>
+<div class="agent"><b>Scout</b><span>Ranks open bug issues in the fork. 36 real Arrow bug issues mirrored and ranked.</span></div>
+<div class="agent"><b>Reproducer</b><span>Tirion writes a regression test that fails because of the bug. The pipeline verifies the failure itself, never trusts the agent's word.</span></div>
+<div class="agent"><b>Fixer</b><span>Only a proven bug gets a fix, written by Tirion. Every code change is logged.</span></div>
+<div class="agent"><b>Gatekeeper</b><span>Waits for SonarQube. A fix counts only when the test is green and the quality gate passes. The gate decides, not the agent.</span></div>
+<div class="agent"><b>Reporter</b><span>Morning Report by dawn: proven and fixed, not reproducible with evidence, or needs a human with a clear reason. Draft PRs only, nothing merges itself, nothing posts upstream.</span></div>
+
+<h2>Measured</h2>
+<table>
+<tr><th>What</th><th>Measured</th></tr>
+<tr><td>Tests</td><td>276 of 276 passing, 19 files</td></tr>
+<tr><td>Coverage</td><td>~92% statements, gate OK on main</td></tr>
+<tr><td>SonarQube</td><td>Gate OK, proofwatch main and arrow master</td></tr>
+<tr><td>Bug issues mirrored</td><td>36 real Arrow bugs</td></tr>
+<tr><td>Model spend</td><td>$8.22 of $20 hard cap, FortyTwo DeepSeek</td></tr>
+<tr><td>Pull-the-plug</td><td>PASS, resume with exactly one PR</td></tr>
+</table>
+
+<p style="margin-top:28px">Built with Tirion by Sonar, Omega by Future AGI, and SonarQube Cloud for the WeMakeDevs Night Shift hackathon, December 17 to 23, 2026, by Verdikt Labs.</p>
+</main>
+<footer>Proofwatch · <a href="https://github.com/vickman787/proofwatch">github.com/vickman787/proofwatch</a> · MIT license</footer>
+</body></html>
