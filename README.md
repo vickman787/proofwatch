@@ -102,7 +102,7 @@ Real links from the December 19 rehearsal and the December 21 to 22 official run
    https://github.com/vickman787/arrow/pull/46, alongside rehearsal PR 41.
    Four draft PRs, four gates passing.
 7. Official run log with honest timeline, stalls disclosed, checkpoint
-   resumes, and spend about $10.97 of the $20 cap:
+   resumes, and spend about $11.24 of the $20 cap:
    [runs/2026-12-21-night-shift.md](runs/2026-12-21-night-shift.md)
 8. Demo video https://youtu.be/YfT6e_gRang, X thread
    https://x.com/verdiktlabs/status/2135355525416333654, LinkedIn post
@@ -254,7 +254,7 @@ Real numbers from December 19 to 22, 2026, nothing rounded up:
 | Bug issues mirrored into the fork | 36, upstream untouched |
 | Rehearsal plus official run | 4 bugs proven, fixed, draft PRs 41, 44, 45, 46, Sonar gate OK on each |
 | Arrow suite, issue 30 fix verification | 1,904 passed, 1 skipped |
-| Model spend | About $10.97 of a $20 hard cap, build plus rehearsal plus official run, December 22 |
+| Model spend | About $11.24 of a $20 hard cap, build plus rehearsal plus official run, December 22 |
 | Models | FortyTwo DeepSeek V4.1 Flash for Tirion and the Omega crew, zero OpenAI after the December 19 switch |
 
 Coverage in detail at the last full run: roughly 92.5% statements, 80.6% branches, 92.4% functions, 94.0%
@@ -281,14 +281,14 @@ build session is logged with model and cost in [docs/TIRION_LOG.md](docs/TIRION_
 | Milestone 4, shift start, plug test, mirror | $4.48 cumulative | Provider switched to FortyTwo DeepSeek mid-milestone |
 | Live rehearsal hardening | $8.12 cumulative | Real fork, real gate, the build findings above |
 | Verify script, December 20 | $8.22 cumulative | Pre-official-run total |
-| Official run, December 21 to 22 | About $10.97 cumulative | PRs 44, 45 and 46 gate OK, stalls disclosed in run log |
+| Official run, December 21 to 22 | About $11.24 cumulative | PRs 44, 45 and 46 gate OK, stalls disclosed in run log |
 
 Two honesty notes on cost. Early sessions ran on OpenAI gpt-5.4-mini and report exact prices. FortyTwo
 sessions are unpriced by the provider, so their costs are upper-bound estimates computed from token usage at
 $0.30 per million input tokens and $1.20 per million output tokens, the same rates the pipeline itself uses
 when estimating shift spend. Estimates are labelled as estimates in the log. A small number of mid-build
 sessions reported neither price nor usable token counts and are recorded as unknown, so the true total is
-slightly above the recorded $10.97, still far inside the $20 cap.
+slightly above the recorded $11.24, still far inside the $20 cap.
 
 Per shift, cost is bounded three ways: the spend cap, a maximum of 15 issues per night by default, and attempt
 limits of 2 reproduction tries and 3 fix tries per issue. A bug that cannot be proven in two tries or fixed in

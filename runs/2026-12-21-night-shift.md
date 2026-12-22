@@ -6,8 +6,8 @@ Honest run log for the WeMakeDevs Night Shift submission. Times are Africa/Lagos
 
 - Target: fork `vickman787/arrow`, 36 mirrored Arrow bug issues, top 10 ranked for the shift.
 - Crew: 5 Omega agents (Scout, Reproducer, Fixer, Gatekeeper, Reporter). Every code change written by Tirion. SonarQube quality gate decides what counts.
-- Model spend: about **$10.97 of a hard $20 cap** at Tue Dec 22, 17:00 Lagos, FortyTwo DeepSeek only, zero OpenAI.
-- Results so far: 4 draft PRs with SonarQube gates OK (one rehearsal, three official run). Issue #8 still processing at time of writing.
+- Model spend: about **$11.24 of a hard $20 cap** at Tue Dec 22, 17:04 Lagos, FortyTwo DeepSeek only, zero OpenAI.
+- Final queue result: 4 draft PRs with SonarQube gates OK (one rehearsal, three official run). All 10 ranked issues are terminal; the queue finished Tue Dec 22, 17:00 Lagos.
 - **No claim of 6 continuous unattended hours.** The run hit infrastructure stalls, disclosed below, and resumed from its durable ledger checkpoints each time with no duplicated PRs. Checkpoint resume is the evidenced behaviour.
 
 ## Results
@@ -34,7 +34,8 @@ Draft PRs only. Nothing merged. Nothing posted upstream.
 - **Tue Dec 22, 09:50** — Process found dead again, resumed. Issue #29 repro proven on attempt 2 before midday death.
 - **Tue Dec 22, 12:55–13:01** — VM replaced again. Home permissions re-fixed, ledgers backed up, resumed 12:56. Issue #29 gate pending with PR #45 by 13:01, gate OK confirmed shortly after. Spend about $10.57 of $20.
 - **Tue Dec 22, 14:06** — Entry submitted. The run kept going afterwards at the builder's instruction, to keep updating the repo until Wed Dec 23 evening.
-- **Tue Dec 22, 16:37–16:51** — Run resumed again. Issues #31, #10, #12, #27 and #18 reached terminal `not_reproducible` after their 15 repro attempts were burned by earlier infrastructure failures (stale Tirion workspace volume records); those are not clean not-reproducible verdicts and are not claimed as such. Issue #30 then proved, fixed and reached `pr_ready` at 16:51 with draft PR #46 and Sonar gate OK. Issue #8 repro started 16:51. Spend about $10.97 of $20.
+- **Tue Dec 22, 16:37–16:51** — Run resumed again. Issues #31, #10, #12, #27 and #18 reached terminal `not_reproducible` after their 15 repro attempts were burned by earlier infrastructure failures (stale Tirion workspace volume records); those are not clean not-reproducible verdicts and are not claimed as such. Issue #30 then proved, fixed and reached `pr_ready` at 16:51 with draft PR #46 and Sonar gate OK. Issue #8 repro started 16:51.
+- **Tue Dec 22, 17:00** — Issue #8 marked `not_reproducible`: its repro test passed without any fix (724 passed), so the reported IndexError did not reproduce on this codebase. That finished the 10-issue queue. Spend about $11.24 of $20.
 
 ## Checkpoint resume evidence
 
@@ -46,7 +47,7 @@ Draft PRs only. Nothing merged. Nothing posted upstream.
 
 - Wall clock Mon 21:45 → Tue 13:01 is about 15 hours, but that is **not** 6+ hours of continuous unattended work. Stalls: overnight permission block, permission-ask stop, three VM replacements.
 - A pipeline bug wired `maxReproAttempts` to `maxIssuesPerNight` (15), so infra failures could burn 15 attempts per issue before terminal state. Documented; fix pending.
-- Remaining queue at writing: #8 only. Issues #31, #10, #12, #27 and #18 are terminal `not_reproducible` only because infrastructure failures burned their 15 repro attempts; no clean verdict is claimed for them.
+- Queue finished Tue Dec 22, 17:00 Lagos: 4 `pr_ready`, 6 `not_reproducible`. Of those six, only #8 is a clean verdict (test passed without a fix). Issues #31, #10, #12, #27 and #18 are terminal `not_reproducible` only because infrastructure failures burned their 15 repro attempts; no clean verdict is claimed for them.
 - CI note on PR #44: Ubuntu Python 3.8/3.9 jobs failed because GitHub runners no longer offer those versions, macOS jobs cancelled by fail-fast. All other jobs including SonarCloud passed. Not a code failure.
 
 ## Links
