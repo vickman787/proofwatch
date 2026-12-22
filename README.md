@@ -564,7 +564,7 @@ could not fake: tests, typecheck, coverage thresholds, the Sonar gate, and live 
 
 The per-issue durable steps live in the Proofwatch ledger, Omega records the shift run and runs the crew
 tasks, the ledger is the resume source of truth. The December 19 rehearsal proved one bug end to end, and the
-December 21 to 22 official run added PRs 44 and 45, gate OK. Honestly: that run stalled repeatedly on
+December 21 to 22 official run added PRs 44, 45 and 46, gate OK on each, and finished the 10-issue queue on December 22. Honestly: that run stalled repeatedly on
 environment failures, home permissions, a permission allow-list, and VM replacements, and resumed from
 checkpoints each time, so we do not claim six continuous unattended hours. The full timeline is in
 [runs/2026-12-21-night-shift.md](runs/2026-12-21-night-shift.md). Demo fixtures under `demo/` are labelled
@@ -600,7 +600,7 @@ and dates, not before.
 | Tirion and SonarQube, 25 | Tirion writes every change, `docs/TIRION_LOG.md`, Sonar gate passing on main, dashboard link above |
 | Omega, 25 | Five agent crew in `src/crew/omega.ts`, sequential tasks, durable run store, stage errors surfaced not swallowed |
 | Integration, 20 | Every change handed to Tirion, nothing counts until tests and Sonar gate pass, `src/crew/pipeline.ts` |
-| Real team trust, 20 | Draft PRs 41, 44, 45 gate OK, official run log with stalls disclosed, hard rules enforced in code |
+| Real team trust, 20 | Draft PRs 41, 44, 45, 46 gate OK, official run log with stalls disclosed, hard rules enforced in code |
 | Video, 10 | https://youtu.be/YfT6e_gRang shows Tirion building, agents working, and the pull-the-plug test |
 
 ## License
