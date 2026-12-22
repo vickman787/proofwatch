@@ -22,6 +22,8 @@ trust, because every claim in it is backed by a test that failed before the fix 
 
 Live dashboard: https://proofwatch.verdiktlabs.site
 
+**Submitted December 22, 2026.** Demo video: https://youtu.be/YfT6e_gRang · X thread: https://x.com/verdiktlabs/status/2135355525416333654 · LinkedIn: https://www.linkedin.com/posts/victor-ezenwa-10b01a284_nightshift-aiagents-sonarqube-ugcPost-7541120096862097408-bNaD/ · Official run log: [runs/2026-12-21-night-shift.md](runs/2026-12-21-night-shift.md)
+
 Built for the WeMakeDevs Night Shift hackathon, December 17 to 23, 2026, by Verdikt Labs.
 
 ## Contents
@@ -80,7 +82,7 @@ transitions.
 
 ## Evidence
 
-Real links from the December 19 rehearsal on the Arrow fork, nothing here is a mockup:
+Real links from the December 19 rehearsal and the December 21 to 22 official run on the Arrow fork, nothing here is a mockup:
 
 1. Draft pull request with the failing test, the fix, and proof summary:
    https://github.com/vickman787/arrow/pull/41
@@ -94,7 +96,17 @@ Real links from the December 19 rehearsal on the Arrow fork, nothing here is a m
    mirrored from arrow-py/arrow issue 1095. The crew wrote a timezone
    regression test that failed before the fix, then a one line fix attaching
    UTC before computing the timestamp.
-6. Every Tirion build session is logged with model and cost in
+6. Official run draft pull requests, each SonarQube gate OK: PR 44
+   https://github.com/vickman787/arrow/pull/44 and PR 45
+   https://github.com/vickman787/arrow/pull/45, alongside rehearsal PR 41.
+   Three draft PRs, three gates passing.
+7. Official run log with honest timeline, stalls disclosed, checkpoint
+   resumes, and spend $10.57 of the $20 cap:
+   [runs/2026-12-21-night-shift.md](runs/2026-12-21-night-shift.md)
+8. Demo video https://youtu.be/YfT6e_gRang, X thread
+   https://x.com/verdiktlabs/status/2135355525416333654, LinkedIn post
+   https://www.linkedin.com/posts/victor-ezenwa-10b01a284_nightshift-aiagents-sonarqube-ugcPost-7541120096862097408-bNaD/
+9. Every Tirion build session is logged with model and cost in
    [docs/TIRION_LOG.md](docs/TIRION_LOG.md).
 
 The fork itself is public at https://github.com/vickman787/arrow, with the 36 mirrored bug issues labelled and
@@ -232,16 +244,16 @@ just reporting failure.
 
 ## Measured
 
-Real numbers from December 19 to 20, 2026, nothing rounded up:
+Real numbers from December 19 to 22, 2026, nothing rounded up:
 
 | Measure | Value |
 |---|---|
 | Tests | 276 passing, 19 files |
 | Coverage | about 92% statements, 80% branch threshold enforced in CI |
 | Bug issues mirrored into the fork | 36, upstream untouched |
-| Rehearsal | 1 bug proven, fixed, draft PR 41, Sonar gate OK |
+| Rehearsal plus official run | 3 bugs proven, fixed, draft PRs 41, 44, 45, Sonar gate OK on each |
 | Arrow suite in fork CI | 1,903 passed, 1 skipped, 99.93% coverage |
-| Model spend | $8.22 of a $20 hard cap, build plus rehearsal, December 20 |
+| Model spend | $10.57 of a $20 hard cap, build plus rehearsal plus official run, December 22 |
 | Models | FortyTwo DeepSeek V4.1 Flash for Tirion and the Omega crew, zero OpenAI after the December 19 switch |
 
 Coverage in detail at the last full run: roughly 92.5% statements, 80.6% branches, 92.4% functions, 94.0%
@@ -267,14 +279,15 @@ build session is logged with model and cost in [docs/TIRION_LOG.md](docs/TIRION_
 | Milestone 3, Omega, Reporter, dashboard | $3.60 cumulative | 140 tests at the end of it |
 | Milestone 4, shift start, plug test, mirror | $4.48 cumulative | Provider switched to FortyTwo DeepSeek mid-milestone |
 | Live rehearsal hardening | $8.12 cumulative | Real fork, real gate, the build findings above |
-| Verify script, December 20 | $8.22 cumulative | Current recorded total |
+| Verify script, December 20 | $8.22 cumulative | Pre-official-run total |
+| Official run, December 21 to 22 | $10.57 cumulative | PRs 44 and 45 gate OK, stalls disclosed in run log |
 
 Two honesty notes on cost. Early sessions ran on OpenAI gpt-5.4-mini and report exact prices. FortyTwo
 sessions are unpriced by the provider, so their costs are upper-bound estimates computed from token usage at
 $0.30 per million input tokens and $1.20 per million output tokens, the same rates the pipeline itself uses
 when estimating shift spend. Estimates are labelled as estimates in the log. A small number of mid-build
 sessions reported neither price nor usable token counts and are recorded as unknown, so the true total is
-slightly above $8.22, still far inside the cap, with the remainder reserved for the official run.
+slightly above the recorded $10.57, still far inside the $20 cap.
 
 Per shift, cost is bounded three ways: the spend cap, a maximum of 15 issues per night by default, and attempt
 limits of 2 reproduction tries and 3 fix tries per issue. A bug that cannot be proven in two tries or fixed in
@@ -549,10 +562,13 @@ could not fake: tests, typecheck, coverage thresholds, the Sonar gate, and live 
 ## Honest limits
 
 The per-issue durable steps live in the Proofwatch ledger, Omega records the shift run and runs the crew
-tasks, the ledger is the resume source of truth. The December 19 rehearsal proved one bug end to end, the
-official six hour unattended run is scheduled for Monday night, December 21, and this README will be updated
-with its Morning Report. Demo fixtures under `demo/` are labelled sample data, they are not real shift
-results. Fixes land as draft pull requests on the fork only, a human still merges.
+tasks, the ledger is the resume source of truth. The December 19 rehearsal proved one bug end to end, and the
+December 21 to 22 official run added PRs 44 and 45, gate OK. Honestly: that run stalled repeatedly on
+environment failures, home permissions, a permission allow-list, and VM replacements, and resumed from
+checkpoints each time, so we do not claim six continuous unattended hours. The full timeline is in
+[runs/2026-12-21-night-shift.md](runs/2026-12-21-night-shift.md). Demo fixtures under `demo/` are labelled
+sample data, they are not real shift results. Fixes land as draft pull requests on the fork only, a human
+still merges.
 
 More limits, stated before a judge has to find them. The target runner is pytest-shaped today, the pipeline is
 built around a Python suite, and other languages need a runner implementation behind the same interface. Scout
@@ -565,8 +581,8 @@ backlog, and the official run exists to measure exactly that.
 
 ## Roadmap
 
-- Official six hour unattended run on Monday night, December 21, with a deliberate kill and resume, followed
-by the real Morning Report in this README and the final demo video. - A second target repository and a
+- Longer unattended runs with the environment failures from December 21 to 22 hardened out, measured fix
+rate across a whole backlog. - A second target repository and a
 non-Python test runner, to prove the pipeline is not Arrow-shaped. - Richer Scout signals, using past shift
 outcomes to rank issues by proven fixability rather than surface features alone. - Gate finding history per
 issue in the dashboard proof detail, so retries are visible as a story, not just a count. - A carry-upstream
@@ -583,8 +599,8 @@ and dates, not before.
 | Tirion and SonarQube, 25 | Tirion writes every change, `docs/TIRION_LOG.md`, Sonar gate passing on main, dashboard link above |
 | Omega, 25 | Five agent crew in `src/crew/omega.ts`, sequential tasks, durable run store, stage errors surfaced not swallowed |
 | Integration, 20 | Every change handed to Tirion, nothing counts until tests and Sonar gate pass, `src/crew/pipeline.ts` |
-| Real team trust, 20 | Draft PR 41 with failing then passing test, Morning Report issue 43, hard rules enforced in code |
-| Video, 10 | Demo video linked in the submission, shows Tirion building, agents working, and the pull-the-plug test |
+| Real team trust, 20 | Draft PRs 41, 44, 45 gate OK, official run log with stalls disclosed, hard rules enforced in code |
+| Video, 10 | https://youtu.be/YfT6e_gRang shows Tirion building, agents working, and the pull-the-plug test |
 
 ## License
 
