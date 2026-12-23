@@ -46,7 +46,7 @@ Draft PRs only. Nothing merged. Nothing posted upstream.
 ## Honest limits
 
 - Wall clock Mon 21:45 → Tue 13:01 is about 15 hours, but that is **not** 6+ hours of continuous unattended work. Stalls: overnight permission block, permission-ask stop, three VM replacements.
-- A pipeline bug wired `maxReproAttempts` to `maxIssuesPerNight` (15), so infra failures could burn 15 attempts per issue before terminal state. Documented; fix pending.
+- A pipeline bug wired `maxReproAttempts` to `maxIssuesPerNight` (15), so infra failures could burn 15 attempts per issue before terminal state. Fixed Wed Dec 23 by Tirion (override removed, regression assertion added, 276/276 tests, typecheck clean).
 - Queue finished Tue Dec 22, 17:00 Lagos: 4 `pr_ready`, 6 `not_reproducible`. Of those six, only #8 is a clean verdict (test passed without a fix). Issues #31, #10, #12, #27 and #18 are terminal `not_reproducible` only because infrastructure failures burned their 15 repro attempts; no clean verdict is claimed for them.
 - CI note on PR #44: Ubuntu Python 3.8/3.9 jobs failed because GitHub runners no longer offer those versions, macOS jobs cancelled by fail-fast. All other jobs including SonarCloud passed. Not a code failure.
 

@@ -97,6 +97,8 @@ describe('runShiftStart', () => {
     const result = await runShiftStart({ config, env: { GITHUB_TOKEN: 'x', OPENAI_API_KEY: 'z' }, out: () => undefined, rootDir: dir, deps: { github, processIssue, runDurably } });
 
     expect(processIssue).toHaveBeenCalledTimes(1);
+    // maxIssuesPerNight must not leak into maxReproAttempts.
+    expect((processIssue.mock.calls[0] as unknown[])[2]).not.toHaveProperty('maxReproAttempts');
     expect(result.results).toHaveLength(1);
     expect(result.reportIssueUrl).toBe('https://example.test/issues/99');
   });

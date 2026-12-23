@@ -246,7 +246,7 @@ export async function runShiftStart(options: ShiftStartOptions): Promise<{ shift
       queueRan = true;
       for (const item of ranked) {
         try {
-          const result = await processIssue(crewDeps, item.issue, { spendCapUsd: options.config.spendCapUsd, maxReproAttempts: options.config.maxIssuesPerNight, retry: options.retry });
+          const result = await processIssue(crewDeps, item.issue, { spendCapUsd: options.config.spendCapUsd, retry: options.retry });
           results.push(result);
           out(`#${item.issue.number} ${result.outcome}`);
         } catch (error) {
